@@ -31,6 +31,7 @@ const PUBLIC_EXACT_PATHS = new Set([
   '/icon.png',
   '/apple-icon.png',
   '/googlea0e838429fb94fe1.html',
+  '/google8010e534c6855f3d.html',
   '/api/whatsapp/webhook',
 ])
 
