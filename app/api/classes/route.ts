@@ -48,13 +48,12 @@ export async function GET(req: NextRequest) {
       ],
     })
 
-    // If database has no sessions in this range, seed rolling schedule
+    // If database has no sessions in this range, bulk-seed rolling schedule in 1 single DB roundtrip
     if (sessions.length === 0) {
       const generated = withRollingSchedule([])
-      for (const s of generated) {
-        await prisma.classSession.upsert({
-          where: { id: s.id },
-          create: {
+      if (generated.length > 0) {
+        await prisma.classSession.createMany({
+          data: generated.map((s) => ({
             id: s.id,
             title: s.title,
             category: s.category,
@@ -76,8 +75,8 @@ export async function GET(req: NextRequest) {
             status: 'scheduled',
             pilatesDayGroup: s.pilatesDayGroup || null,
             recurringScheduleId: s.recurringScheduleId || null,
-          },
-          update: {},
+          })),
+          skipDuplicates: true,
         })
       }
 
@@ -150,11 +149,33 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({ sessions: formatted })
   } catch (err: any) {
-    console.error('Error fetching class sessions:', err)
-    return NextResponse.json(
-      { error: err.message || 'Internal server error' },
-      { status: 500 }
-    )
+    console.error('Error fetching class sessions (serving rolling fallback):', err)
+    const fallback = withRollingSchedule([]).map((s) => ({
+      id: s.id,
+      title: s.title,
+      category: s.category,
+      instructorId: s.instructorId,
+      instructorName: s.instructorName,
+      studioId: s.studioId,
+      studioName: s.studioName,
+      date: s.date,
+      dayOfWeek: s.dayOfWeek,
+      startTime: s.startTime,
+      endTime: s.endTime,
+      durationMinutes: s.durationMinutes,
+      capacity: s.capacity ?? 20,
+      bookedCount: s.bookedCount ?? 0,
+      waitlistCount: s.waitlistCount ?? 0,
+      maxWaitlist: s.maxWaitlist || 5,
+      intensity: s.intensity || 'High',
+      description: s.description || null,
+      status: s.status || 'scheduled',
+      pilatesDayGroup: s.pilatesDayGroup || null,
+      userBookingStatus: null,
+      userWaitlistPosition: null,
+      bookings: [],
+    }))
+    return NextResponse.json({ sessions: fallback, fallback: true })
   }
 }
 
