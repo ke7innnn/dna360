@@ -27,8 +27,25 @@ export async function GET(req: NextRequest) {
       )
     }
 
-    const invoices = getStoredInvoices()
-    const members = getStoredMembers()
+    let invoices = getStoredInvoices()
+    let memberCount = getStoredMembers().length
+
+    if (process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
+      try {
+        const { prisma } = await import('@/lib/prisma')
+        const [dbInvoices, dbMemberCount] = await Promise.all([
+          prisma.invoice.findMany({
+            where: { status: { not: 'void' } },
+            select: { paidAmountMinor: true },
+          }),
+          prisma.member.count(),
+        ])
+        memberCount = dbMemberCount
+        invoices = dbInvoices.map(i => ({ paidAmountMinor: Number(i.paidAmountMinor || 0) })) as any
+      } catch {
+        // fallback to in-memory
+      }
+    }
 
     // 1. Upfront Collections MTD (total cash collected)
     const collectionsMinor = invoices.reduce((sum, inv) => sum + inv.paidAmountMinor, 0)
@@ -58,7 +75,7 @@ export async function GET(req: NextRequest) {
         sacCode: '999723',
         ratePct: 5.0,
       },
-      memberCount: members.length,
+      memberCount,
       invoiceCount: invoices.length,
     })
   } catch (err: any) {

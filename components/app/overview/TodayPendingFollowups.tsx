@@ -43,6 +43,11 @@ export default function TodayPendingFollowups({
   const [bookings, setBookings] = useState<Booking[]>(() => getTodayBookings())
 
   // ─── 1. Pending Renewal Follow-ups ───
+  const allExpiringCount = useMemo(
+    () => members.filter((m) => m.status === 'expiring_soon' || m.status === 'grace_period').length,
+    [members]
+  )
+
   const pendingRenewals = useMemo(() => {
     return members
       .filter((m) => m.status === 'expiring_soon' || m.status === 'grace_period')
@@ -211,7 +216,7 @@ export default function TodayPendingFollowups({
               href="/members?filter=expiring_soon"
               className="text-[#38BDF8] hover:underline flex items-center gap-1 text-[11px]"
             >
-              <span>View all 82 expiring</span>
+              <span>View all {allExpiringCount} expiring</span>
               <ArrowRight className="w-3 h-3" />
             </Link>
           </div>

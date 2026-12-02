@@ -17,6 +17,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/app/ui/ta
 import FreezeMemberModal from '@/components/app/members/FreezeMemberModal'
 import RenewMemberModal from '@/components/app/members/RenewMemberModal'
 import { getMemberById, addStaffNote } from '@/lib/members'
+import { useRealtimeSync } from '@/hooks/useRealtimeSync'
 import { formatINR } from '@/lib/gst'
 import { formatDateTime, getInitials } from '@/lib/utils'
 import type { Member, MemberStatus } from '@/types/member'
@@ -33,6 +34,7 @@ export default function MemberDetailPage() {
   const memberId = params?.id as string
 
   const [member, setMember] = useState<Member | null>(null)
+  const [loadingRemote, setLoadingRemote] = useState(true)
   const [activeTab, setActiveTab] = useState('overview')
   const [newNoteContent, setNewNoteContent] = useState('')
   const [newNoteType, setNewNoteType] = useState<'general' | 'call' | 'followup' | 'warning'>('general')
@@ -40,43 +42,129 @@ export default function MemberDetailPage() {
   const [renewModalOpen, setRenewModalOpen] = useState(false)
   const [waModalOpen, setWaModalOpen] = useState(false)
 
-  const loadMember = () => {
+  const loadMember = React.useCallback(() => {
     if (!memberId) return
     const found = getMemberById(memberId)
-    setMember(found)
+    if (found) setMember(found)
     fetch(`/api/member/profile?memberId=${encodeURIComponent(memberId)}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data?.profile && found) {
+        if (data?.profile) {
           const p = data.profile
-          setMember((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  name: p.name || prev.name,
-                  phone: p.phone || prev.phone,
-                  email: p.email ?? prev.email,
-                  status: (p.status as MemberStatus) || prev.status,
-                  attendance_streak: typeof p.attendanceStreak === 'number' ? p.attendanceStreak : prev.attendance_streak,
-                  total_check_ins: typeof p.totalCheckIns === 'number' ? p.totalCheckIns : prev.total_check_ins,
-                  adjustment_credits_remaining:
-                    typeof p.adjustmentCreditsRemaining === 'number'
-                      ? p.adjustmentCreditsRemaining
-                      : prev.adjustment_credits_remaining,
-                  lifetime_value: typeof p.lifetimeValue === 'number' ? p.lifetimeValue : prev.lifetime_value,
-                }
-              : prev
-          )
+          const mappedPlans = Array.isArray(p.activePlans)
+            ? p.activePlans.map((ap: any) => ({
+                id: ap.id,
+                product_id: ap.productId || 'prod_001',
+                product_name: ap.productName,
+                product_category: ap.category || 'gym_membership',
+                enrolment_date: ap.activationDate || p.joinedDate || '',
+                activation_date: ap.activationDate || null,
+                expiry_date: ap.expiryDate || null,
+                amount_paid: ap.amountPaid || 0,
+                discount_amount: 0,
+                discount_reason: null,
+                discount_approved_by: null,
+                tax_rate: 0.05,
+                status: 'active',
+                invoice_id: '',
+                invoice_number: '',
+                sales_rep_id: '',
+                sales_rep_name: 'Front Desk',
+                sessions_total: ap.sessionsTotal ?? null,
+                sessions_consumed: null,
+                sessions_remaining: ap.sessionsRemaining ?? null,
+                access_window: null,
+                void_reason: null,
+                voided_by: null,
+                voided_at: null,
+                transferred_from: null,
+                transferred_to: null,
+                transfer_fee_invoice_id: null,
+              }))
+            : null
+
+          setMember((prev) => {
+            const base: Member = prev || found || ({
+              id: p.memberId || memberId,
+              member_code: p.memberCode || '',
+              first_name: (p.memberName || '').split(' ')[0] || 'Member',
+              last_name: (p.memberName || '').split(' ').slice(1).join(' '),
+              name: p.memberName || 'Member',
+              email: p.email || null,
+              phone: p.phone || '',
+              gender: p.gender || 'other',
+              dob: p.dob || null,
+              joined_date: p.joinedDate || new Date().toISOString().slice(0, 10),
+              status: (p.status as MemberStatus) || 'active',
+              active_memberships: mappedPlans || [],
+              past_memberships: [],
+              kyc: { id_type: null, id_last_four: null, id_verified: false, id_verifier: null, id_verified_at: null, blood_group: null, emergency_contact_name: null, emergency_contact_phone: null, emergency_contact_relation: null, medical_notes: null, injuries: null },
+              consent: { sms: true, email: Boolean(p.email), whatsapp: false, updated_at: new Date().toISOString() },
+              fitness_metrics: [],
+              staff_notes: [],
+              tags: [],
+              attendance_streak: 0,
+              total_check_ins: 0,
+              last_visit_at: null,
+              blacklisted: Boolean(p.blacklisted),
+              blacklist_reason: p.blacklistReason || null,
+              blacklisted_by: null,
+              blacklisted_at: null,
+              complimentary: false,
+              special_inclusions: p.specialInclusions || null,
+              referred_by: null,
+              referral_code: p.referralCode || null,
+              lifetime_value: 0,
+              media_consent: null,
+              adjustment_credits_remaining: 0,
+              assigned_trainer_id: p.assignedTrainerId || null,
+              assigned_trainer_name: p.assignedTrainer || null,
+            } as unknown as Member)
+
+            return {
+              ...base,
+              name: p.memberName || base.name,
+              phone: p.phone || base.phone,
+              email: p.email ?? base.email,
+              status: (p.status as MemberStatus) || base.status,
+              blacklisted: p.blacklisted ?? base.blacklisted,
+              blacklist_reason: p.blacklistReason ?? base.blacklist_reason,
+              attendance_streak: typeof p.attendanceStreak === 'number' ? p.attendanceStreak : base.attendance_streak,
+              total_check_ins: typeof p.totalVisits === 'number' ? p.totalVisits : base.total_check_ins,
+              adjustment_credits_remaining:
+                typeof p.adjustmentCreditsRemaining === 'number'
+                  ? p.adjustmentCreditsRemaining
+                  : base.adjustment_credits_remaining,
+              lifetime_value: typeof p.lifetimeValue === 'number' ? p.lifetimeValue : base.lifetime_value,
+              special_inclusions: p.specialInclusions ?? base.special_inclusions,
+              active_memberships: mappedPlans && mappedPlans.length > 0 ? mappedPlans : base.active_memberships,
+            }
+          })
         }
       })
       .catch(() => null)
-  }
+      .finally(() => setLoadingRemote(false))
+  }, [memberId])
 
   useEffect(() => {
     loadMember()
-  }, [memberId])
+  }, [loadMember])
+
+  useRealtimeSync({
+    tables: ['Member', 'Membership', 'BodyMetric', 'PTSessionLog'],
+    onSync: loadMember,
+    localEvents: ['dna360_members_updated'],
+    channelKey: `member_detail_${memberId}`,
+  })
 
   if (!member) {
+    if (loadingRemote) {
+      return (
+        <div className="space-y-4 max-w-4xl py-12 text-center text-xs text-[var(--app-text-muted)]">
+          Loading member record from Supabase...
+        </div>
+      )
+    }
     return (
       <div className="space-y-4 max-w-4xl py-12 text-center">
         <h2 className="font-display text-xl font-semibold text-[var(--app-text-primary)]">

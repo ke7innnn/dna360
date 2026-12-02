@@ -34,7 +34,7 @@ export default function FreezeMemberModal({
 
   if (!member) return null
 
-  const handleManagerOverrideFreeze = (e: React.FormEvent) => {
+  const handleManagerOverrideFreeze = async (e: React.FormEvent) => {
     e.preventDefault()
     setLoading(true)
 
@@ -44,52 +44,48 @@ export default function FreezeMemberModal({
       Math.round((new Date(endDate).getTime() - new Date(startDate).getTime()) / (1000 * 60 * 60 * 24))
     )
 
-    const updatedMemberships = (member.active_memberships || []).map((ms) => {
-      if (!ms.expiry_date) return ms
-      const exp = new Date(ms.expiry_date)
-      exp.setDate(exp.getDate() + days)
-      return {
-        ...ms,
-        expiry_date: exp.toISOString().slice(0, 10),
-      }
-    })
-
-    updateMember(member.id, {
-      active_memberships: updatedMemberships,
-      tags: Array.from(new Set([...(member.tags || []), 'Freeze Override'])),
-    })
-
-    addStaffNote(member.id, {
-      authorId: 'usr_mgr_sales_head',
-      authorName: approverName,
-      authorRole: 'Asst. Sales Head',
-      content: fullReason,
-      type: 'warning',
-    })
-
-    if (typeof window !== 'undefined') {
-      fetch('/api/member/profile', {
+    try {
+      // Single atomic Supabase freeze override (avoids double-extending expiry dates)
+      const res = await fetch('/api/member/profile', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           memberId: member.id,
-          action: 'FREEZE_REQUEST',
+          action: 'APPROVE_FREEZE',
           startDate,
           endDate,
           days,
           daysCount: days,
           reason: fullReason,
         }),
-      }).catch(() => {})
-    }
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        toast.error(err.error || 'Could not apply freeze override')
+        setLoading(false)
+        return
+      }
 
-    setLoading(false)
-    toast.success(`Manager freeze override applied for ${member.name}`, {
-      description: `Logged exception under ${approverName}`,
-    })
-    if (onUpdated) onUpdated()
-    if (onFrozen) onFrozen()
-    onOpenChange(false)
+      addStaffNote(member.id, {
+        authorId: 'usr_mgr_sales_head',
+        authorName: approverName,
+        authorRole: 'Asst. Sales Head',
+        content: fullReason,
+        type: 'warning',
+      })
+
+      toast.success(`Manager freeze override applied for ${member.name}`, {
+        description: `Extended active membership by ${days} days under ${approverName}.`,
+      })
+      window.dispatchEvent(new Event('dna360_members_updated'))
+      if (onUpdated) onUpdated()
+      if (onFrozen) onFrozen()
+      onOpenChange(false)
+    } catch {
+      toast.error('Network error applying freeze override')
+    } finally {
+      setLoading(false)
+    }
   }
 
   return (

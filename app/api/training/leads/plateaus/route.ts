@@ -11,7 +11,12 @@ export async function GET(req: NextRequest) {
     const roleSlug = (user.role?.slug || '').toUpperCase()
 
     // §7: Opt-in aggregate list generated strictly for managers/owners
-    const isManager = roleSlug === 'OWNER' || roleSlug === 'HR_HEAD' || roleSlug === 'SALES_HEAD' || roleSlug === 'HEAD_TRAINER'
+    const isManager =
+      roleSlug === 'OWNER' ||
+      roleSlug === 'OWNER_ADMIN' ||
+      roleSlug === 'HR_HEAD' ||
+      roleSlug === 'SALES_HEAD' ||
+      roleSlug === 'HEAD_TRAINER'
     if (!isManager) {
       return NextResponse.json(
         { error: 'Forbidden: PT lead signals are aggregate and restricted to managers (§7).' },

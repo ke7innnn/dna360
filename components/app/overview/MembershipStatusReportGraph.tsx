@@ -1,33 +1,52 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useState, useMemo, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
+import { getStoredMembers } from '@/lib/members'
 import { cn } from '@/lib/utils'
 
 interface DataPoint {
   month: string
-  gold: number
-  silver: number
-  platinum: number
-  goldDisplay: string
-  silverDisplay: string
-  platinumDisplay: string
+  yearLabel: string
+  active: number
+  expiring: number
+  joined: number
+  activeDisplay: string
+  expiringDisplay: string
+  joinedDisplay: string
 }
 
-const DEFAULT_DATA: DataPoint[] = [
-  { month: 'Jan', gold: 680, silver: 670, platinum: 820, goldDisplay: '1,120', silverDisplay: '28%', platinumDisplay: '24%' },
-  { month: 'Feb', gold: 560, silver: 570, platinum: 710, goldDisplay: '980', silverDisplay: '25%', platinumDisplay: '22%' },
-  { month: 'Mar', gold: 760, silver: 720, platinum: 880, goldDisplay: '1,210', silverDisplay: '29%', platinumDisplay: '27%' },
-  { month: 'Apr', gold: 540, silver: 920, platinum: 700, goldDisplay: '940', silverDisplay: '34%', platinumDisplay: '21%' },
-  { month: 'May', gold: 680, silver: 610, platinum: 820, goldDisplay: '1,150', silverDisplay: '26%', platinumDisplay: '28%' },
-  { month: 'Jun', gold: 710, silver: 740, platinum: 830, goldDisplay: '1,240', silverDisplay: '30%', platinumDisplay: '30%' },
-  { month: 'Jul', gold: 680, silver: 730, platinum: 880, goldDisplay: '1,180', silverDisplay: '31%', platinumDisplay: '29%' },
-  { month: 'Aug', gold: 780, silver: 630, platinum: 910, goldDisplay: '1,290', silverDisplay: '27%', platinumDisplay: '32%' },
-  { month: 'Sep', gold: 910, silver: 740, platinum: 990, goldDisplay: '1,420', silverDisplay: '29%', platinumDisplay: '35%' },
-  { month: 'Oct', gold: 400, silver: 620, platinum: 590, goldDisplay: '780', silverDisplay: '24%', platinumDisplay: '20%' },
-  { month: 'Nov', gold: 620, silver: 890, platinum: 810, goldDisplay: '1,080', silverDisplay: '33%', platinumDisplay: '28%' },
-  { month: 'Dec', gold: 620, silver: 870, platinum: 760, goldDisplay: '1,100', silverDisplay: '32%', platinumDisplay: '26%' },
-]
+function buildLiveMembershipSeries(members: any[]): DataPoint[] {
+  const now = new Date()
+  const points: DataPoint[] = []
+
+  for (let i = 11; i >= 0; i--) {
+    const monthEnd = new Date(now.getFullYear(), now.getMonth() - i + 1, 0)
+    const ymPrefix = `${monthEnd.getFullYear()}-${String(monthEnd.getMonth() + 1).padStart(2, '0')}`
+    const monthName = monthEnd.toLocaleDateString('en-US', { month: 'short' })
+    const yearLabel = `${monthName} ${monthEnd.getFullYear()}`
+
+    const joinedCount = members.filter((m) => String(m.joined_date || m.joinedDate || '').startsWith(ymPrefix)).length
+    const enrolledUpTo = members.filter((m) => {
+      const jd = String(m.joined_date || m.joinedDate || '2025-01-01').slice(0, 10)
+      return jd <= ymPrefix + '-31'
+    })
+    const activeCount = enrolledUpTo.filter((m) => m.status === 'active' && !m.blacklisted).length
+    const expiringCount = enrolledUpTo.filter((m) => m.status === 'expiring_soon' || m.status === 'grace_period').length
+
+    points.push({
+      month: monthName,
+      yearLabel,
+      active: activeCount,
+      expiring: expiringCount * 4,
+      joined: joinedCount * 8,
+      activeDisplay: String(activeCount),
+      expiringDisplay: String(expiringCount),
+      joinedDisplay: `+${joinedCount}`,
+    })
+  }
+  return points
+}
 
 function getSmoothSplinePath(points: { x: number; y: number }[]): string {
   if (points.length === 0) return ''
@@ -53,8 +72,21 @@ export default function MembershipStatusReportGraph({
 }: {
   className?: string
 }) {
-  const [hoverIndex, setHoverIndex] = useState<number>(5) // Jun by default
-  const [activeTab, setActiveTab] = useState<'tiers' | 'retention' | 'checkins'>('tiers')
+  const [members, setMembers] = useState<any[]>(() => getStoredMembers())
+  const [hoverIndex, setHoverIndex] = useState<number>(11)
+
+  useEffect(() => {
+    fetch('/api/members?limit=700')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.members) && data.members.length > 0) {
+          setMembers(data.members)
+        }
+      })
+      .catch(() => null)
+  }, [])
+
+  const chartData = useMemo(() => buildLiveMembershipSeries(members), [members])
 
   const width = 860
   const height = 300
@@ -65,10 +97,10 @@ export default function MembershipStatusReportGraph({
 
   const plotWidth = width - padLeft - padRight
   const plotHeight = height - padTop - padBottom
-  const maxVal = 1000
+  const maxVal = Math.max(700, ...chartData.map((d) => Math.max(d.active, d.expiring, d.joined)))
 
   // Coordinates mapping
-  const xStep = plotWidth / (DEFAULT_DATA.length - 1)
+  const xStep = plotWidth / Math.max(1, chartData.length - 1)
 
   const getY = (val: number) => {
     const clamped = Math.max(0, Math.min(maxVal, val))
@@ -79,18 +111,18 @@ export default function MembershipStatusReportGraph({
     return padLeft + index * xStep
   }
 
-  const goldPoints = DEFAULT_DATA.map((d, i) => ({ x: getX(i), y: getY(d.gold) }))
-  const silverPoints = DEFAULT_DATA.map((d, i) => ({ x: getX(i), y: getY(d.silver) }))
-  const platinumPoints = DEFAULT_DATA.map((d, i) => ({ x: getX(i), y: getY(d.platinum) }))
+  const goldPoints = chartData.map((d, i) => ({ x: getX(i), y: getY(d.active) }))
+  const silverPoints = chartData.map((d, i) => ({ x: getX(i), y: getY(d.expiring) }))
+  const platinumPoints = chartData.map((d, i) => ({ x: getX(i), y: getY(d.joined) }))
 
   const goldPath = getSmoothSplinePath(goldPoints)
   const silverPath = getSmoothSplinePath(silverPoints)
   const platinumPath = getSmoothSplinePath(platinumPoints)
 
-  const yTicks = [1000, 900, 800, 600, 400, 200, 0]
+  const yTicks = [maxVal, Math.round(maxVal * 0.75), Math.round(maxVal * 0.5), Math.round(maxVal * 0.25), 0]
 
-  const activeData = DEFAULT_DATA[hoverIndex]
-  const activeGold = goldPoints[hoverIndex]
+  const activeData = chartData[hoverIndex] || chartData[chartData.length - 1]
+  const activeGold = goldPoints[hoverIndex] || goldPoints[goldPoints.length - 1]
 
   return (
     <div
@@ -106,7 +138,7 @@ export default function MembershipStatusReportGraph({
             Membership Status Report
           </h3>
           <p className="text-xs text-[var(--ink-3)] font-data mt-0.5">
-            POWAI FLAGSHIP · MULTI-TIER RETENTION & CHECK-IN DYNAMICS
+            POWAI FLAGSHIP · LIVE SUPABASE MEMBER ROSTER &amp; RENEWAL PIPELINE ({members.length} MEMBERS)
           </p>
         </div>
 
@@ -114,17 +146,17 @@ export default function MembershipStatusReportGraph({
         <div className="flex items-center gap-4 text-xs font-medium">
           <div className="flex items-center gap-1.5 cursor-pointer hover:opacity-80 transition-opacity">
             <span className="w-2.5 h-2.5 rounded-full bg-[#EAB308] shadow-[0_0_8px_rgba(234,179,8,0.7)]" />
-            <span className="text-[var(--ink)]">Gold</span>
+            <span className="text-[var(--ink)]">Active Base</span>
           </div>
 
           <div className="flex items-center gap-1.5 cursor-pointer hover:opacity-80 transition-opacity">
             <span className="w-2.5 h-2.5 rounded-full bg-[#F97316] shadow-[0_0_8px_rgba(249,115,22,0.7)]" />
-            <span className="text-[var(--ink)]">Silver</span>
+            <span className="text-[var(--ink)]">Expiring / Grace</span>
           </div>
 
           <div className="flex items-center gap-1.5 cursor-pointer hover:opacity-80 transition-opacity">
             <span className="w-2.5 h-2.5 rounded-full bg-[#22C55E] shadow-[0_0_8px_rgba(34,197,94,0.7)]" />
-            <span className="text-[var(--ink)]">Platinum</span>
+            <span className="text-[var(--ink)]">New Enrolments</span>
           </div>
         </div>
       </div>
@@ -135,7 +167,7 @@ export default function MembershipStatusReportGraph({
           <svg
             viewBox={`0 0 ${width} ${height}`}
             className="w-full h-auto overflow-visible cursor-crosshair"
-            onMouseLeave={() => setHoverIndex(5)}
+            onMouseLeave={() => setHoverIndex(chartData.length - 1)}
           >
             <defs>
               {/* Spline Glowing Filters */}
@@ -243,13 +275,13 @@ export default function MembershipStatusReportGraph({
             )}
 
             {/* Interactive Hit Areas for Month Columns */}
-            {DEFAULT_DATA.map((d, idx) => {
+            {chartData.map((d, idx) => {
               const xPos = getX(idx)
               const isHovered = hoverIndex === idx
 
               return (
                 <g
-                  key={d.month}
+                  key={d.yearLabel}
                   onMouseEnter={() => setHoverIndex(idx)}
                   className="cursor-pointer group"
                 >
@@ -288,50 +320,47 @@ export default function MembershipStatusReportGraph({
               style={{
                 left: `${(activeGold.x / width) * 100}%`,
                 top: `calc(6rem + ${(activeGold.y / height) * 100}% * 0.72)`,
-                transform: `translate(${hoverIndex === 0 ? '-10%' : hoverIndex === DEFAULT_DATA.length - 1 ? '-90%' : '-50%'}, -115%)`,
+                transform: `translate(${hoverIndex === 0 ? '-10%' : hoverIndex === chartData.length - 1 ? '-90%' : '-50%'}, -115%)`,
               }}
             >
               <div className="bg-[#121318]/95 border border-[rgba(255,255,255,0.14)] rounded-2xl p-3.5 shadow-[0_20px_45px_rgba(0,0,0,0.9),0_0_24px_rgba(234,179,8,0.18)] backdrop-blur-2xl min-w-[170px] space-y-2">
                 <div className="flex items-center justify-between text-xs pb-1.5 border-b border-[rgba(255,255,255,0.08)]">
                   <span className="font-display font-semibold text-white tracking-wide">
-                    {activeData.month} 2026
+                    {activeData.yearLabel}
                   </span>
                   <span className="font-data text-[10px] text-[#EAB308] font-bold uppercase">
-                    Status
+                    Live Snapshot
                   </span>
                 </div>
 
                 <div className="space-y-1.5 text-xs font-medium">
-                  {/* Gold */}
                   <div className="flex items-center justify-between gap-4">
                     <div className="flex items-center gap-2">
                       <span className="w-2.5 h-2.5 rounded-full bg-[#EAB308] shrink-0" />
-                      <span className="text-[var(--ink-2)] text-[11.5px]">Gold</span>
+                      <span className="text-[var(--ink-2)] text-[11.5px]">Active Base</span>
                     </div>
                     <span className="font-data font-bold text-white text-[12px]">
-                      : {activeData.goldDisplay}
+                      {activeData.activeDisplay}
                     </span>
                   </div>
 
-                  {/* Silver */}
                   <div className="flex items-center justify-between gap-4">
                     <div className="flex items-center gap-2">
                       <span className="w-2.5 h-2.5 rounded-full bg-[#F97316] shrink-0" />
-                      <span className="text-[var(--ink-2)] text-[11.5px]">Silver</span>
+                      <span className="text-[var(--ink-2)] text-[11.5px]">Expiring / Grace</span>
                     </div>
                     <span className="font-data font-bold text-white text-[12px]">
-                      : {activeData.silverDisplay}
+                      {activeData.expiringDisplay}
                     </span>
                   </div>
 
-                  {/* Platinum */}
                   <div className="flex items-center justify-between gap-4">
                     <div className="flex items-center gap-2">
                       <span className="w-2.5 h-2.5 rounded-full bg-[#22C55E] shrink-0" />
-                      <span className="text-[var(--ink-2)] text-[11.5px]">Platinum</span>
+                      <span className="text-[var(--ink-2)] text-[11.5px]">New Joins</span>
                     </div>
                     <span className="font-data font-bold text-white text-[12px]">
-                      : {activeData.platinumDisplay}
+                      {activeData.joinedDisplay}
                     </span>
                   </div>
                 </div>

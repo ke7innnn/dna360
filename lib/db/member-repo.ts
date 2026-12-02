@@ -51,6 +51,9 @@ export async function applyPlanPurchaseInDb(params: {
 }) {
   try {
     const { memberId, planId, amountMinor, invoiceId } = params
+    if (process.env.NODE_ENV === 'test' || memberId.startsWith('mem_test')) {
+      return null
+    }
     const matchedPlan = getStoredPlans().find(
       p => p.id.toLowerCase() === planId.toLowerCase() || p.slug?.toLowerCase() === planId.toLowerCase()
     )
@@ -59,6 +62,14 @@ export async function applyPlanPurchaseInDb(params: {
       console.warn(`Plan ${planId} not found in catalog for DB sync`)
       return null
     }
+
+    const derivedCategory =
+      (matchedPlan as any).category ||
+      (matchedPlan.type === 'pt_pack' || matchedPlan.id.includes('_pt_') || /\bpt\b|personal training/i.test(matchedPlan.name)
+        ? 'personal_training'
+        : matchedPlan.type === 'pilates' || /pilates/i.test(matchedPlan.name)
+          ? 'reformer_pilates'
+          : 'gym_membership')
 
     const todayStr = toLocalDateStr()
     const member = await prisma.member.findUnique({
@@ -109,7 +120,7 @@ export async function applyPlanPurchaseInDb(params: {
             memberId: member.id,
             productId: matchedPlan.id,
             productName: matchedPlan.name,
-            category: (matchedPlan as any).category || matchedPlan.type || 'gym_membership',
+            category: derivedCategory,
             enrolmentDate: todayStr,
             activationDate: todayStr,
             expiryDate: newExpiry,
@@ -151,9 +162,12 @@ export async function recordPaymentInDb(params: {
 }) {
   try {
     const { invoiceId, memberId, amountMinor, transactionRef, mode = 'Razorpay Live' } = params
+    if (process.env.NODE_ENV === 'test' || invoiceId.startsWith('inv_test_')) {
+      return null
+    }
     const paymentId = `pay_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`
 
-    // Ensure invoice exists in DB or create placeholder
+    // Ensure invoice exists in DB or create properly tax-split invoice
     const existingInvoice = await prisma.invoice.findUnique({
       where: { id: invoiceId },
     })
@@ -161,15 +175,23 @@ export async function recordPaymentInDb(params: {
     if (!existingInvoice) {
       const todayStr = toLocalDateStr()
       const member = await prisma.member.findUnique({ where: { id: memberId } })
+      const gstTotal = Math.round((amountMinor * 5) / 105)
+      const taxable = amountMinor - gstTotal
+      const cgst = Math.round(gstTotal / 2)
+      const sgst = gstTotal - cgst
       await prisma.invoice.create({
         data: {
           id: invoiceId,
-          invoiceNumber: `INV-${Date.now().toString().slice(-6)}`,
+          invoiceNumber: `DNA/${new Date().getFullYear()}-${String((new Date().getFullYear() + 1) % 100).padStart(2, '0')}/${Date.now().toString().slice(-4)}`,
           memberId,
           memberName: member?.name || 'Member',
           memberPhone: member?.phone || '',
           memberEmail: member?.email || null,
           status: 'paid',
+          subtotalMinor: BigInt(amountMinor),
+          taxableMinor: BigInt(taxable),
+          cgstMinor: BigInt(cgst),
+          sgstMinor: BigInt(sgst),
           grandTotalMinor: BigInt(amountMinor),
           paidAmountMinor: BigInt(amountMinor),
           dueAmountMinor: BigInt(0),

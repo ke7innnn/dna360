@@ -49,12 +49,22 @@ export default function AnalyticsPage() {
     const encodedUri = encodeURI(csvContent)
     const link = document.createElement('a')
     link.setAttribute('href', encodedUri)
-    link.setAttribute('download', `dna360_gstr1_returns_aug_2026.csv`)
+    const periodSlug = new Date().toISOString().slice(0, 7)
+    link.setAttribute('download', `dna360_gstr1_returns_${periodSlug}.csv`)
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
     toast.success('GSTR-1 Official Tax Return CSV exported successfully')
   }
+
+  const cohortRetentions = cohorts
+    .map((c) => c.month1 ?? c.month3 ?? c.month6)
+    .filter((v): v is number => v !== null && !isNaN(v))
+  const avgCohortRetentionPct =
+    cohortRetentions.length > 0
+      ? (cohortRetentions.reduce((a, b) => a + b, 0) / cohortRetentions.length).toFixed(1)
+      : '0.0'
+  const currentMonthShort = new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
 
   if (!canRevenue) {
     return (
@@ -208,7 +218,7 @@ export default function AnalyticsPage() {
                   </p>
                 </div>
                 <span className="font-ui text-xs font-semibold text-[var(--green)] bg-[rgba(52,211,153,0.1)] px-2.5 py-0.5 rounded-full border border-[rgba(52,211,153,0.25)]">
-                  ₹18.4L Total
+                  {formatINR(metrics.collectionsMtdMinor)} Total
                 </span>
               </div>
 
@@ -253,10 +263,10 @@ export default function AnalyticsPage() {
                   12-Month Cohort Retention Decay
                 </h3>
                 <p className="font-ui text-xs text-[var(--muted)] mt-0.5">
-                  Elapsed horizons (Aug 2026) · Future horizons unreached
+                  Elapsed horizons ({currentMonthShort}) · Future horizons unreached
                 </p>
               </div>
-              <Badge status="ok" size="sm">78.4% Average Retention</Badge>
+              <Badge status="ok" size="sm">{avgCohortRetentionPct}% Average Retention</Badge>
             </div>
 
             <div className="overflow-x-auto">

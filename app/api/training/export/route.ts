@@ -41,16 +41,60 @@ export async function GET(req: NextRequest) {
     if (resolved.errorResponse) return resolved.errorResponse
 
     const memberId = resolved.memberId!
-    const sessions = getMemberSessions(memberId)
-    let metrics = getMemberBodyMetrics(memberId)
+    let sessions = process.env.NODE_ENV === 'test' ? getMemberSessions(memberId) : []
+    let metrics = process.env.NODE_ENV === 'test' ? getMemberBodyMetrics(memberId) : []
     const programs = getMemberPrograms(memberId)
 
     try {
       const { prisma } = await import('@/lib/prisma')
-      const dbMetrics = await prisma.bodyMetric.findMany({
-        where: { memberId },
-        orderBy: { recordedAt: 'desc' },
-      })
+      const [dbMetrics, dbSessions] = await Promise.all([
+        prisma.bodyMetric.findMany({
+          where: { memberId },
+          orderBy: { recordedAt: 'desc' },
+        }),
+        prisma.workoutSession.findMany({
+          where: { memberId },
+          include: { exercises: { include: { setLogs: true, exercise: true } } },
+          orderBy: { scheduledDate: 'desc' },
+        }),
+      ])
+      if (dbSessions.length > 0) {
+        const mappedSessions = dbSessions.map((s) => ({
+          id: s.id,
+          memberId: s.memberId,
+          memberProgramId: s.memberProgramId,
+          programVersion: s.programVersion,
+          weekIndex: s.weekIndex,
+          dayIndex: s.dayIndex,
+          title: s.title,
+          scheduledDate: s.scheduledDate?.toISOString() || null,
+          startedAt: s.startedAt?.toISOString() || null,
+          completedAt: s.completedAt?.toISOString() || null,
+          status: s.status as any,
+          exercises: (s.exercises || []).map((ex) => ({
+            id: ex.id,
+            sessionId: ex.sessionId,
+            exerciseId: ex.exerciseId,
+            order: ex.order,
+            source: ex.source as any,
+            skipped: ex.skipped,
+            setLogs: (ex.setLogs || []).map((sl) => ({
+              id: sl.id,
+              sessionExerciseId: sl.sessionExerciseId,
+              setIndex: sl.setIndex,
+              reps: sl.reps,
+              weightKg: sl.weightKg,
+              durationSeconds: sl.durationSeconds,
+              rpe: sl.rpe,
+              isWarmup: sl.isWarmup,
+              completedAt: sl.completedAt.toISOString(),
+              clientLogId: sl.clientLogId,
+            })),
+          })),
+        }))
+        const seenS = new Set(mappedSessions.map((x) => x.id))
+        sessions = [...mappedSessions, ...sessions.filter((x) => !seenS.has(x.id))]
+      }
       if (dbMetrics.length > 0) {
         const mapped = dbMetrics.map((m) => ({
           id: m.id,
@@ -66,7 +110,8 @@ export async function GET(req: NextRequest) {
         metrics = [...mapped, ...metrics.filter((x) => !seen.has(x.id))]
       }
     } catch {
-      // Fallback to in-memory
+      if (sessions.length === 0) sessions = getMemberSessions(memberId)
+      if (metrics.length === 0) metrics = getMemberBodyMetrics(memberId)
     }
 
     // Write mandatory immutable audit log with actor, role, IP, row count (§5.4)

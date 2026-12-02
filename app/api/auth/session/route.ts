@@ -28,6 +28,7 @@ export async function GET(req: NextRequest) {
       can_view_revenue: user.can_view_revenue,
       assignedClientIds: user.assignedClientIds,
       membershipStatus: user.membershipStatus,
+      member_code: (user as any).member_code,
       must_change_password: user.must_change_password,
     }
 

@@ -401,12 +401,13 @@ export default function CreateInvoiceModal({
         notes: comments || (notes ? `${notes} · Razorpay Checkout Initiated` : 'Razorpay Checkout Initiated'),
       })
 
-      // 2. Call server /api/razorpay/create-order with verified invoiceId
+      // 2. Call server /api/razorpay/create-order with verified invoiceId + full invoiceData
       const res = await fetch('/api/razorpay/create-order', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           invoiceId: pendingInvoice.id,
+          invoiceData: pendingInvoice,
           receipt: `rcpt_${pendingInvoice.id}`,
         }),
       })
@@ -429,18 +430,22 @@ export default function CreateInvoiceModal({
           contact: selectedMember.phone || '',
         },
         onSuccess: async (rzpRes) => {
-          try {
-            await fetch('/api/razorpay/verify-payment', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                orderId: rzpRes.razorpay_order_id,
-                paymentId: rzpRes.razorpay_payment_id,
-                signature: rzpRes.razorpay_signature,
-              }),
+          const verifyRes = await fetch('/api/razorpay/verify-payment', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              orderId: rzpRes.razorpay_order_id,
+              paymentId: rzpRes.razorpay_payment_id,
+              signature: rzpRes.razorpay_signature,
+            }),
+          })
+          const verifyData = await verifyRes.json().catch(() => ({}))
+          if (!verifyRes.ok || !verifyData.verified) {
+            setLoading(false)
+            toast.error('Payment Verification Failed', {
+              description: verifyData?.error || 'Could not verify Razorpay signature. Membership not granted.',
             })
-          } catch (e) {
-            console.warn('Payment verification logged:', e)
+            return
           }
 
           // Record payment against the created invoice

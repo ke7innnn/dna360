@@ -6,6 +6,7 @@ import { Modal } from '@/components/app/ui/modal'
 import { Button } from '@/components/app/ui/button'
 import { Input } from '@/components/app/ui/input'
 import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from '@/components/app/ui/select'
+import { useAuth } from '@/context/AuthContext'
 import { closeShiftHandover } from '@/lib/frontdesk'
 import { formatINR } from '@/lib/utils'
 import type { CashShiftHandover } from '@/types/frontdesk'
@@ -21,12 +22,13 @@ export default function ShiftHandoverModal({
   onOpenChange: (open: boolean) => void
   onShiftClosed?: (shift: CashShiftHandover) => void
 }) {
+  const { user } = useAuth()
   const [shiftType, setShiftType] = useState<CashShiftHandover['shiftType']>('evening')
-  const [staffName, setStaffName] = useState('Aftab Memon')
-  const [openingFloat, setOpeningFloat] = useState(5000) // ₹5,000
-  const [cashSales, setCashSales] = useState(18200) // ₹18,200
-  const [pettyCash, setPettyCash] = useState(400) // ₹400
-  const [actualCounted, setActualCounted] = useState(22800) // ₹22,800
+  const [staffName, setStaffName] = useState(user?.name || 'Front Desk Staff')
+  const [openingFloat, setOpeningFloat] = useState(0)
+  const [cashSales, setCashSales] = useState(0)
+  const [pettyCash, setPettyCash] = useState(0)
+  const [actualCounted, setActualCounted] = useState(0)
   const [notes, setNotes] = useState('')
   const [loading, setLoading] = useState(false)
 

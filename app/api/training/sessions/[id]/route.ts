@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { validateTrainingSession, canAccessMemberTraining } from '@/lib/training/auth-guard'
-import { getSessionById, getExerciseById } from '@/lib/training/db'
+import { getSessionById, getExerciseById, generateCuid } from '@/lib/training/db'
 import { finishWorkoutSession, getLastPerformance } from '@/lib/training/session-service'
 import { prisma } from '@/lib/prisma'
+import { toLocalDateStr } from '@/lib/dates'
 
 export async function GET(
   req: NextRequest,
@@ -12,7 +13,28 @@ export async function GET(
     const auth = await validateTrainingSession(req)
     if (!auth.ok) return auth.response!
 
-    const session = getSessionById(params.id)
+    let session: any = getSessionById(params.id)
+    if (!session) {
+      const dbSess = await prisma.workoutSession
+        .findUnique({
+          where: { id: params.id },
+          include: {
+            exercises: {
+              include: { setLogs: { orderBy: { setIndex: 'asc' } }, exercise: true },
+              orderBy: { order: 'asc' },
+            },
+          },
+        })
+        .catch(() => null)
+      if (dbSess) {
+        session = {
+          ...dbSess,
+          scheduledDate: dbSess.scheduledDate?.toISOString() || null,
+          startedAt: dbSess.startedAt?.toISOString() || null,
+          completedAt: dbSess.completedAt?.toISOString() || null,
+        }
+      }
+    }
     if (!session) {
       return NextResponse.json({ error: 'Session not found' }, { status: 404 })
     }
@@ -22,8 +44,7 @@ export async function GET(
       return NextResponse.json({ error: access.reason || 'Forbidden' }, { status: 403 })
     }
 
-    // Attach exercise details and last-performance telemetry
-    for (const sex of session.exercises) {
+    for (const sex of session.exercises || []) {
       if (!sex.exercise) sex.exercise = getExerciseById(sex.exerciseId) || undefined
       const lastPerf = getLastPerformance(session.memberId, sex.exerciseId, session.id)
       ;(sex as any).lastPerformance = lastPerf?.text || null
@@ -43,7 +64,12 @@ export async function PUT(
     const auth = await validateTrainingSession(req)
     if (!auth.ok) return auth.response!
 
-    const session = getSessionById(params.id)
+    let session: any = getSessionById(params.id)
+    if (!session) {
+      session = await prisma.workoutSession
+        .findUnique({ where: { id: params.id } })
+        .catch(() => null)
+    }
     if (!session) {
       return NextResponse.json({ error: 'Session not found' }, { status: 404 })
     }
@@ -53,51 +79,113 @@ export async function PUT(
       return NextResponse.json({ error: access.reason || 'Forbidden' }, { status: 403 })
     }
 
-    const body = await req.json()
-    const { session: completed, prs } = finishWorkoutSession(params.id, {
-      perceivedEffort: body.perceivedEffort,
-      memberFeedback: body.memberFeedback,
-      ptSessionId: body.ptSessionId,
-    })
-
-    // Sync completed session & member streak/visits to Supabase
-    try {
-      await prisma.workoutSession.upsert({
-        where: { id: params.id },
-        update: {
-          status: 'COMPLETED',
-          completedAt: new Date(),
-          perceivedEffort: body.perceivedEffort || null,
-          memberFeedback: body.memberFeedback || null,
-          ptSessionId: body.ptSessionId || null,
-        },
-        create: {
-          id: params.id,
-          memberId: session.memberId,
-          title: session.title || 'Workout Session',
-          scheduledDate: session.scheduledDate ? new Date(session.scheduledDate) : new Date(),
-          startedAt: session.startedAt ? new Date(session.startedAt) : new Date(),
-          completedAt: new Date(),
-          status: 'COMPLETED',
-          perceivedEffort: body.perceivedEffort || null,
-          memberFeedback: body.memberFeedback || null,
-          ptSessionId: body.ptSessionId || null,
-        },
+    const body = await req.json().catch(() => ({}))
+    let completed = session
+    let prs: any[] = []
+    if (getSessionById(params.id)) {
+      const memFinish = finishWorkoutSession(params.id, {
+        perceivedEffort: body.perceivedEffort,
+        memberFeedback: body.memberFeedback,
+        ptSessionId: body.ptSessionId,
       })
+      completed = memFinish.session
+      prs = memFinish.prs
+    }
 
-      const dbMember = await prisma.member.findUnique({ where: { id: session.memberId } })
-      if (dbMember) {
-        await prisma.member.update({
-          where: { id: session.memberId },
-          data: {
-            attendanceStreak: (dbMember.attendanceStreak || 0) + 1,
-            totalCheckIns: (dbMember.totalCheckIns || 0) + 1,
-            lastVisitAt: new Date(),
+    if (process.env.NODE_ENV !== 'test') {
+      try {
+        await prisma.workoutSession.upsert({
+          where: { id: params.id },
+          update: {
+            status: 'COMPLETED',
+            completedAt: new Date(),
+            perceivedEffort: body.perceivedEffort ?? null,
+            memberFeedback: body.memberFeedback ?? null,
+            ptSessionId: body.ptSessionId ?? null,
+          },
+          create: {
+            id: params.id,
+            memberId: session.memberId,
+            title: body.title || session.title || 'Workout Session',
+            scheduledDate: session.scheduledDate ? new Date(session.scheduledDate) : new Date(),
+            startedAt: session.startedAt ? new Date(session.startedAt) : new Date(),
+            completedAt: new Date(),
+            status: 'COMPLETED',
+            perceivedEffort: body.perceivedEffort ?? null,
+            memberFeedback: body.memberFeedback ?? null,
+            ptSessionId: body.ptSessionId ?? null,
           },
         })
+
+        // Persist final exercise/set snapshot if supplied on finish
+        if (Array.isArray(body.exercises)) {
+          for (let i = 0; i < body.exercises.length; i++) {
+            const exItem = body.exercises[i]
+            if (!exItem?.exerciseId) continue
+            const cat = getExerciseById(exItem.exerciseId)
+            await prisma.exercise.upsert({
+              where: { id: exItem.exerciseId },
+              update: {},
+              create: {
+                id: exItem.exerciseId,
+                name: cat?.name || exItem.name || exItem.exerciseId,
+                primaryMuscle: (cat?.primaryMuscle as any) || 'FULL_BODY',
+                secondaryMuscles: (cat?.secondaryMuscles as any) || [],
+                equipment: (cat?.equipment as any) || 'OTHER',
+              },
+            })
+            const sexId = exItem.sessionExerciseId || generateCuid('sex')
+            await prisma.sessionExercise.upsert({
+              where: { id: sexId },
+              update: { exerciseId: exItem.exerciseId, order: i + 1 },
+              create: {
+                id: sexId,
+                sessionId: params.id,
+                exerciseId: exItem.exerciseId,
+                order: i + 1,
+                source: 'MEMBER_ADDED',
+              },
+            })
+            for (const s of exItem.sets || []) {
+              if (!s.isDone) continue
+              const clientLogId = s.clientLogId || `${params.id}_${sexId}_set_${s.setNum}`
+              await prisma.setLog.upsert({
+                where: { clientLogId },
+                update: {
+                  weightKg: parseFloat(s.kg) || 0,
+                  reps: parseInt(s.reps, 10) || 0,
+                  isWarmup: s.type === 'WARMUP',
+                },
+                create: {
+                  sessionExerciseId: sexId,
+                  setIndex: s.setNum || 1,
+                  weightKg: parseFloat(s.kg) || 0,
+                  reps: parseInt(s.reps, 10) || 0,
+                  isWarmup: s.type === 'WARMUP',
+                  clientLogId,
+                },
+              })
+            }
+          }
+        }
+
+        const dbMember = await prisma.member.findUnique({ where: { id: session.memberId } })
+        if (dbMember) {
+          const todayLocal = toLocalDateStr()
+          const lastLocal = dbMember.lastVisitAt ? toLocalDateStr(dbMember.lastVisitAt) : null
+          const incStreak = lastLocal !== todayLocal
+          await prisma.member.update({
+            where: { id: session.memberId },
+            data: {
+              ...(incStreak ? { attendanceStreak: { increment: 1 } } : {}),
+              totalCheckIns: { increment: 1 },
+              lastVisitAt: new Date(),
+            },
+          })
+        }
+      } catch (dbErr) {
+        console.warn('Supabase finishWorkoutSession sync notice:', dbErr)
       }
-    } catch (dbErr) {
-      console.warn('Supabase finishWorkoutSession sync notice:', dbErr)
     }
 
     return NextResponse.json({ session: completed, prs })
@@ -105,3 +193,5 @@ export async function PUT(
     return NextResponse.json({ error: err.message || 'Failed to finish session' }, { status: 500 })
   }
 }
+
+export const PATCH = PUT

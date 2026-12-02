@@ -530,8 +530,10 @@ export function recordBodyMetric(metric: Omit<BodyMetric, 'id'>): BodyMetric {
   } else {
     import('@/lib/prisma')
       .then(({ prisma }) =>
-        prisma.bodyMetric.create({
-          data: {
+        prisma.bodyMetric.upsert({
+          where: { id: newMetric.id },
+          update: {},
+          create: {
             id: newMetric.id,
             memberId: newMetric.memberId,
             recordedAt: newMetric.recordedAt ? new Date(newMetric.recordedAt) : new Date(),
@@ -575,8 +577,10 @@ export function addCoachNote(note: Omit<CoachNote, 'id' | 'createdAt'>): CoachNo
   } else {
     import('@/lib/prisma')
       .then(({ prisma }) =>
-        prisma.coachNote.create({
-          data: {
+        prisma.coachNote.upsert({
+          where: { id: newNote.id },
+          update: { body: newNote.body },
+          create: {
             id: newNote.id,
             authorId: newNote.authorId,
             memberId: newNote.memberId,

@@ -81,32 +81,36 @@ export default function ClientProgramDrawer({
   ]
 
   const memberRecord = getMemberById(client.id)
+  const remoteMetrics =
+    Array.isArray(remoteProfile?.fitnessMetrics) && remoteProfile.fitnessMetrics.length > 0
+      ? remoteProfile.fitnessMetrics
+      : Array.isArray(remoteProfile?.recentMetrics)
+      ? remoteProfile.recentMetrics
+      : []
+
   const inbodyScans =
-    Array.isArray(remoteProfile?.recentMetrics) && remoteProfile.recentMetrics.length > 0
-      ? remoteProfile.recentMetrics.map((m: any) => ({
-          date: m.recordedAt ? String(m.recordedAt).slice(0, 10) : new Date().toISOString().slice(0, 10),
-          weightKg: m.weightKg ?? client.currentWeightKg,
-          bodyFatPct: m.bodyFatPct ?? client.bodyFatPct,
-          muscleMassKg: m.measurements?.muscleMassKg ?? Number(((m.weightKg || client.currentWeightKg) * 0.47).toFixed(1)),
-          bmi: Number(((m.weightKg || client.currentWeightKg) / (1.75 * 1.75)).toFixed(1)),
-        }))
+    remoteMetrics.length > 0
+      ? remoteMetrics.map((m: any) => {
+          const w = Number(m.weightKg || 0)
+          const pbf = Number(m.bodyFatPct || 0)
+          const smm = Number(m.muscleMassKg ?? m.measurements?.muscleMassKg ?? 0)
+          return {
+            date: m.recordedAt ? String(m.recordedAt).slice(0, 10) : '',
+            weightKg: w,
+            bodyFatPct: pbf,
+            muscleMassKg: smm,
+            bmi: w > 0 ? Number((w / (1.75 * 1.75)).toFixed(1)) : 0,
+          }
+        })
       : Array.isArray(memberRecord?.fitness_metrics) && memberRecord.fitness_metrics.length > 0
       ? memberRecord.fitness_metrics.map((m) => ({
-          date: m.date ? String(m.date).slice(0, 10) : new Date().toISOString().slice(0, 10),
-          weightKg: m.weightKg ?? client.currentWeightKg,
-          bodyFatPct: m.bodyFatPct ?? client.bodyFatPct,
-          muscleMassKg: m.muscleMassKg ?? Number(((m.weightKg || client.currentWeightKg) * 0.47).toFixed(1)),
-          bmi: m.bmi ?? Number(((m.weightKg || client.currentWeightKg) / (1.75 * 1.75)).toFixed(1)),
+          date: m.date ? String(m.date).slice(0, 10) : '',
+          weightKg: m.weightKg ?? 0,
+          bodyFatPct: m.bodyFatPct ?? 0,
+          muscleMassKg: m.muscleMassKg ?? 0,
+          bmi: m.bmi ?? 0,
         }))
-      : [
-          {
-            date: client.lastSessionDate || new Date().toISOString().slice(0, 10),
-            weightKg: client.currentWeightKg,
-            bodyFatPct: client.bodyFatPct,
-            muscleMassKg: Number((client.currentWeightKg * 0.47).toFixed(1)),
-            bmi: Number((client.currentWeightKg / (1.75 * 1.75)).toFixed(1)),
-          },
-        ]
+      : []
 
   return (
     <>
@@ -168,7 +172,13 @@ export default function ClientProgramDrawer({
             <div className="w-full h-2 rounded-full bg-[var(--app-glass-bg)] overflow-hidden border border-[var(--app-glass-border)]">
               <div
                 className="h-full rounded-full bg-gradient-to-r from-[var(--aurora-1)] to-[var(--aurora-2)] transition-all duration-500"
-                style={{ width: `${(client.ptSessionsRemaining / client.ptSessionsTotal) * 100}%` }}
+                style={{
+                  width: `${
+                    client.ptSessionsTotal > 0
+                      ? Math.min(100, (client.ptSessionsRemaining / client.ptSessionsTotal) * 100)
+                      : 0
+                  }%`,
+                }}
               />
             </div>
           </div>
@@ -376,15 +386,23 @@ export default function ClientProgramDrawer({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--app-glass-border)] font-sans tabular-nums">
-                    {inbodyScans.map((scan: any, idx: number) => (
-                      <tr key={`${scan.date}_${idx}`}>
-                        <td className="p-3 font-semibold text-[var(--app-text-primary)]">{scan.date}</td>
-                        <td className="p-3 font-bold text-[var(--aurora-1)]">{scan.weightKg} kg</td>
-                        <td className="p-3 text-[var(--app-success)]">{scan.bodyFatPct}%</td>
-                        <td className="p-3">{scan.muscleMassKg} kg</td>
-                        <td className="p-3">{scan.bmi}</td>
+                    {inbodyScans.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="p-6 text-center text-[var(--app-text-muted)]">
+                          No InBody scans recorded yet for this client.
+                        </td>
                       </tr>
-                    ))}
+                    ) : (
+                      inbodyScans.map((scan: any, idx: number) => (
+                        <tr key={`${scan.date}_${idx}`}>
+                          <td className="p-3 font-semibold text-[var(--app-text-primary)]">{scan.date || '—'}</td>
+                          <td className="p-3 font-bold text-[var(--aurora-1)]">{scan.weightKg ? `${scan.weightKg} kg` : '—'}</td>
+                          <td className="p-3 text-[var(--app-success)]">{scan.bodyFatPct ? `${scan.bodyFatPct}%` : '—'}</td>
+                          <td className="p-3">{scan.muscleMassKg ? `${scan.muscleMassKg} kg` : '—'}</td>
+                          <td className="p-3">{scan.bmi || '—'}</td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>

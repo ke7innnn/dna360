@@ -19,7 +19,7 @@ import {
 import { useAuth } from '@/context/AuthContext'
 import { toast } from '@/components/app/ui/toast'
 import { getInitials, cn } from '@/lib/utils'
-import { getMemberPortalState, resolveMember, MemberPortalState } from '@/lib/memberportal'
+import { useMemberPortalSync } from '@/hooks/useMemberPortalSync'
 import { getTrainerContactForMember } from '@/lib/trainers'
 
 type MoodType = 'heavy' | 'calm' | 'fresh' | 'wired'
@@ -35,68 +35,72 @@ interface MoodOption {
 export default function MemberAppHomePage() {
   const router = useRouter()
   const { user } = useAuth()
+  const { profile } = useMemberPortalSync()
 
-  const userName = user?.name ? user.name.split(' ')[0] : 'Member'
-  const userFullName = user?.name || 'Member'
+  const userName = (profile?.memberName || user?.name)?.split(' ')[0] || 'Member'
+  const userFullName = profile?.memberName || user?.name || 'Member'
   const initials = getInitials(userFullName) || 'M'
 
-  const [portalState, setPortalState] = useState<MemberPortalState | null>(null)
   const [selectedMood, setSelectedMood] = useState<MoodType>('calm')
   const [isOrbPressed, setIsOrbPressed] = useState(false)
 
   useEffect(() => {
-    const reload = async () => {
-      // 1. Instant local render
-      const localState = getMemberPortalState(user?.id || user?.name)
-      setPortalState(localState)
-
-      // 2. Fetch authoritative state from Supabase database
-      const userRef = user?.id || user?.name || ''
-      if (userRef && typeof window !== 'undefined') {
-        try {
-          const res = await fetch(`/api/member/profile?memberId=${encodeURIComponent(userRef)}`)
-          if (res.ok) {
-            const data = await res.json()
-            if (data.profile) {
-              setPortalState((prev) => ({
-                ...(prev || localState),
-                ...data.profile,
-                waterIntakeMl: prev?.waterIntakeMl ?? localState.waterIntakeMl,
-              }))
-            }
-          }
-        } catch {
-          // offline fallback
-        }
+    const moodKey = `dna360_mood_${profile?.memberId || user?.id || 'default'}`
+    try {
+      const saved = localStorage.getItem(moodKey) as MoodType | null
+      if (saved && ['heavy', 'calm', 'fresh', 'wired'].includes(saved)) {
+        setSelectedMood(saved)
       }
-    }
-    reload()
-    window.addEventListener('dna360_memberportal_updated', reload)
-    window.addEventListener('storage', reload)
-    return () => {
-      window.removeEventListener('dna360_memberportal_updated', reload)
-      window.removeEventListener('storage', reload)
-    }
-  }, [user?.id, user?.name])
+    } catch {}
+  }, [profile?.memberId, user?.id])
 
-  const member = useMemo(() => resolveMember(user?.id || user?.name), [user?.id, user?.name])
-  const planName = portalState?.planName || 'No Active Plan'
-  const memberCode = portalState?.memberCode || (user as any)?.member_code || ''
-  const ptRemaining = portalState?.ptSessionsRemaining ?? 0
-  const ptTotal = portalState?.ptSessionsTotal ?? 0
-  const streak = portalState?.attendanceStreak ?? 0
-  const memberStatus = member?.status || 'active'
-  const isExpiredOrBlocked = memberStatus === 'inactive' || memberStatus === 'blacklisted'
-  const activeMs = member?.active_memberships?.[0]
-  const activationDateStr = activeMs?.activation_date || member?.joined_date || ''
-  const expiryDateStr = (portalState as any)?.expiryDate || activeMs?.expiry_date || ''
+  const handleSelectMood = (moodId: MoodType) => {
+    setSelectedMood(moodId)
+    const moodKey = `dna360_mood_${profile?.memberId || user?.id || 'default'}`
+    try {
+      localStorage.setItem(moodKey, moodId)
+    } catch {}
+    if (user?.id) {
+      fetch('/api/member/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'UPDATE_PROFILE', mood: moodId }),
+      }).catch(() => {})
+    }
+  }
+
+  const planName = profile?.planName || 'No Active Plan'
+  const memberCode = profile?.memberCode || (user as any)?.member_code || ''
+  const ptRemaining = profile?.ptSessionsRemaining ?? 0
+  const ptTotal = profile?.ptSessionsTotal ?? 0
+  const streak = profile?.attendanceStreak ?? 0
+  const memberStatus = profile?.status || 'active'
+  const isExpiredOrBlocked = Boolean(
+    profile &&
+      (profile.blacklisted ||
+        memberStatus === 'inactive' ||
+        memberStatus === 'blacklisted' ||
+        memberStatus === 'frozen' ||
+        (profile.activePlans.length === 0 && !profile.expiryDate))
+  )
+  const primaryPlan = profile?.activePlans?.[0]
+  const activationDateStr = primaryPlan?.activationDate || profile?.joinedDate || ''
+  const expiryDateStr = profile?.expiryDate || primaryPlan?.expiryDate || ''
   const trainerContact = useMemo(
     () =>
       getTrainerContactForMember(
-        portalState?.assignedTrainer || member?.assigned_trainer_name,
-        member?.id
+        profile?.assignedTrainer,
+        profile?.memberId
       ),
-    [portalState?.assignedTrainer, member?.assigned_trainer_name, member?.id]
+    [profile?.assignedTrainer, profile?.memberId]
+  )
+  const nextBooking = profile?.recentBookings?.[0] || null
+  const activeProgramName = profile?.activeProgram?.snapshot?.name || null
+  const hasRealAlert = Boolean(
+    isExpiredOrBlocked ||
+      (profile?.daysRemaining && profile.daysRemaining > 0 && profile.daysRemaining <= 14) ||
+      nextBooking ||
+      (ptTotal > 0 && ptRemaining <= 2)
   )
 
   // Dynamic time-based greeting prefix (e.g. Gm, Alex)
@@ -128,7 +132,7 @@ export default function MemberAppHomePage() {
       label: 'Heavy',
       desc: 'Sluggish, foggy',
       icon: <CloudRain className="w-5 h-5 text-[#94A3B8]" />,
-      coachingCue: 'Sluggish today? 10m extra dynamic warm-up added to routine. Prioritize form over load.',
+      coachingCue: 'Lower-energy day? Take extra warm-up sets and prioritize clean technique over heavy load.',
     },
     {
       id: 'calm',
@@ -155,16 +159,16 @@ export default function MemberAppHomePage() {
 
   const activeMood = moodOptions.find((m) => m.id === selectedMood) || moodOptions[1]
 
-  // Radial tick marks for the circular gauge around the orb (matching Screenshot 1)
+  // Radial tick marks scaled to real attendance progress toward a 30-day goal
   const tickCount = 72
   const ticks = useMemo(() => {
+    const activeTicks = Math.min(60, Math.max(4, Math.round((Math.min(streak, 30) / 30) * 60)))
     const arr = []
     const cx = 140
     const cy = 140
     const r1 = 112
     const r2 = 126
     for (let i = 0; i < tickCount; i++) {
-      // Leave a small gap at bottom-right just like the screenshot
       const isGap = i > 48 && i < 54
       const angle = (i * 360) / tickCount - 90
       const rad = (angle * Math.PI) / 180
@@ -172,11 +176,11 @@ export default function MemberAppHomePage() {
       const y1 = cy + r1 * Math.sin(rad)
       const x2 = cx + r2 * Math.cos(rad)
       const y2 = cy + r2 * Math.sin(rad)
-      const isActive = i <= 48
+      const isActive = i <= activeTicks
       arr.push({ id: i, x1, y1, x2, y2, isActive, isGap })
     }
     return arr
-  }, [])
+  }, [streak])
 
   const handleLaunchWorkout = () => {
     setIsOrbPressed(true)
@@ -242,23 +246,38 @@ export default function MemberAppHomePage() {
           <button
             type="button"
             onClick={() => {
-              const trainer = portalState?.assignedTrainer
-              toast.info('Studio Updates', {
-                description: trainer
-                  ? `Assigned coach: ${trainer}. Studio open till 11 PM.`
-                  : 'Welcome to DNA 360 Studio. Check-in pass ready.',
-              })
+              if (nextBooking) {
+                toast.info(`Next Class: ${nextBooking.title}`, {
+                  description: `${nextBooking.date} · ${nextBooking.time} (${nextBooking.studio})`,
+                })
+              } else if (isExpiredOrBlocked) {
+                toast.warning('Membership Attention Needed', {
+                  description: 'Your membership is inactive or expired. Tap Upgrade to renew.',
+                })
+              } else if (profile?.daysRemaining && profile.daysRemaining <= 14) {
+                toast.info(`Membership expires in ${profile.daysRemaining} days`, {
+                  description: `Plan valid until ${expiryDateStr}.`,
+                })
+              } else {
+                toast.info('Account Summary', {
+                  description: profile?.assignedTrainer
+                    ? `Coach: ${profile.assignedTrainer} · ${planName}`
+                    : `${planName} · ${memberCode || 'Ready'}`,
+                })
+              }
             }}
             className="w-9 h-9 rounded-full bg-white/[0.05] hover:bg-white/[0.1] active:scale-90 border border-white/10 flex items-center justify-center text-white transition-all relative shadow-[0_2px_8px_rgba(0,0,0,0.4)]"
             aria-label="Notifications"
           >
             <Bell className="w-4 h-4 text-[#94A3B8]" />
-            <span className="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-[#EC4899] ring-2 ring-[#070415]" />
+            {hasRealAlert && (
+              <span className="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-[#EC4899] ring-2 ring-[#070415]" />
+            )}
           </button>
         </div>
       </div>
 
-      {/* ─── Hero Heading (Matching Screenshot 1 & Level 4) ─── */}
+      {/* ─── Hero Heading ─── */}
       <div className="text-center my-3 flex flex-col items-center">
         {liveDateTime && (
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] text-[11px] font-mono text-[#38BDF8] tracking-wider mb-2 shadow-sm">
@@ -270,7 +289,11 @@ export default function MemberAppHomePage() {
           {greetingPrefix}, {userName}
         </h1>
         <p className="text-sm text-[#94A3B8] font-normal mt-1 tracking-tight">
-          Don&apos;t fight it. Time to crush today bro.
+          {nextBooking
+            ? `Next class: ${nextBooking.title} · ${nextBooking.time}`
+            : activeProgramName
+              ? `Active plan: ${activeProgramName}`
+              : 'Ready when you are at DNA 360 Powai.'}
         </p>
       </div>
 
@@ -352,14 +375,16 @@ export default function MemberAppHomePage() {
           type="button"
           onClick={() => router.push('/m/programs')}
           className="flex flex-col items-center px-1 hover:opacity-85 active:scale-95 transition-all cursor-pointer group"
-          aria-label="View Push Day Routine"
+          aria-label="View Training Programs"
         >
           <span className="text-[11px] font-medium text-[#94A3B8] tracking-tight block group-hover:text-[#38BDF8] transition-colors">
             Routine
           </span>
           <div className="flex items-center gap-1 text-white font-bold text-xs sm:text-[13px] mt-1">
             <Activity className="w-3.5 h-3.5 text-[#38BDF8]" />
-            <span className="truncate">{portalState?.assignedTrainer ? 'Coach Plan' : 'Workout'}</span>
+            <span className="truncate">
+              {activeProgramName ? activeProgramName : profile?.assignedTrainer ? 'Coach Plan' : 'Programs'}
+            </span>
           </div>
         </button>
 
@@ -485,7 +510,7 @@ export default function MemberAppHomePage() {
               <button
                 key={mood.id}
                 type="button"
-                onClick={() => setSelectedMood(mood.id)}
+                onClick={() => handleSelectMood(mood.id)}
                 className={cn(
                   'p-3.5 rounded-2xl flex flex-col items-center text-center transition-all duration-200 cursor-pointer active:scale-95 min-h-[96px] justify-center relative overflow-hidden',
                   isSelected
@@ -545,7 +570,14 @@ export default function MemberAppHomePage() {
           <div className="flex items-center gap-2 min-w-0">
             <ShieldCheck className="w-4 h-4 text-[#38BDF8] shrink-0" />
             <span className="text-xs font-medium text-white truncate">
-              {planName} · Active Pass
+              {planName} ·{' '}
+              {isExpiredOrBlocked
+                ? memberStatus === 'blacklisted'
+                  ? 'Restricted'
+                  : memberStatus === 'frozen'
+                    ? 'Frozen'
+                    : 'Renew Required'
+                : 'Active Pass'}
             </span>
           </div>
           <div className="flex items-center gap-1 shrink-0 text-[#94A3B8]">

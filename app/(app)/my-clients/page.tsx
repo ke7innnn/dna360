@@ -17,8 +17,9 @@ import { toast } from '@/components/app/ui/toast'
 import type { TrainerClientSummary, AdaptationPolicy } from '@/types/training'
 import { cn } from '@/lib/utils'
 
-import { getStoredMembers, updateMember } from '@/lib/members'
-import { getStoredPTSessions, logPTSession } from '@/lib/trainers'
+import { getStoredMembers } from '@/lib/members'
+import { getStoredPTSessions } from '@/lib/trainers'
+import { useRealtimeSync } from '@/hooks/useRealtimeSync'
 
 /** Real programme progress from package activation/expiry dates. */
 function weekProgress(start?: string | null, end?: string | null) {
@@ -115,18 +116,17 @@ export default function TrainerClientsPage() {
   // Program Assign Modal
   const [assignModalOpen, setAssignModalOpen] = useState(false)
   const [assignPolicy, setAssignPolicy] = useState<AdaptationPolicy>('FLEXIBLE')
+  const [availablePrograms, setAvailablePrograms] = useState<any[]>([])
+  const [selectedProgramId, setSelectedProgramId] = useState('')
+  const [isAssigningProgram, setIsAssigningProgram] = useState(false)
 
-  const loadTrainerData = async () => {
+  const loadTrainerData = React.useCallback(async () => {
     try {
       const res = await fetch('/api/training/trainer/clients')
       if (res.ok) {
         const data = await res.json()
-        if (data.clients && data.clients.length > 0) {
-          setClients(data.clients)
-          setAdherenceAlerts(data.adherenceAlerts || [])
-        } else {
-          setClients(buildRealInitialRoster(user))
-        }
+        setClients(Array.isArray(data.clients) ? data.clients : [])
+        setAdherenceAlerts(data.adherenceAlerts || [])
       } else {
         setClients(buildRealInitialRoster(user))
       }
@@ -136,41 +136,36 @@ export default function TrainerClientsPage() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [user])
 
   useEffect(() => {
-    const handleSync = () => {
-      setClients(buildRealInitialRoster(user))
-      loadTrainerData()
-    }
-    handleSync()
-    window.addEventListener('dna360_members_updated', handleSync)
-    window.addEventListener('storage', handleSync)
-    return () => {
-      window.removeEventListener('dna360_members_updated', handleSync)
-      window.removeEventListener('storage', handleSync)
-    }
-  }, [])
+    loadTrainerData()
+  }, [loadTrainerData])
+
+  useEffect(() => {
+    if (!assignModalOpen || availablePrograms.length > 0) return
+    fetch('/api/training/programs')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const list = Array.isArray(data?.gymPrograms) ? data.gymPrograms : []
+        setAvailablePrograms(list)
+        if (list[0]?.id) setSelectedProgramId(list[0].id)
+      })
+      .catch(() => null)
+  }, [assignModalOpen, availablePrograms.length])
+
+  useRealtimeSync({
+    tables: ['Member', 'Membership', 'MemberProgram', 'PTSessionLog', 'WorkoutSession'],
+    onSync: loadTrainerData,
+    localEvents: ['dna360_members_updated', 'dna360_pt_sessions_updated'],
+    channelKey: 'trainer_clients',
+  })
 
   // Sign off PT Session (§8.7)
   const handleSignOffPT = async (memberId: string) => {
     setIsSigningOff(true)
-    const targetClient = clients.find((c) => c.memberId === memberId) || selectedClient
     const note = coachNoteText || 'Standard 1-on-1 PT Session Delivered'
     try {
-      // 1. Update local PT ledger & link trainer to member immediately
-      if (targetClient && user) {
-        logPTSession({
-          clientId: memberId,
-          clientName: targetClient.memberName,
-          trainerId: user.id,
-          trainerName: user.name,
-          workoutFocus: note,
-          rating: 5,
-          durationMinutes: 60,
-        })
-      }
-
       const res = await fetch('/api/training/trainer/deduct-pt', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -180,39 +175,54 @@ export default function TrainerClientsPage() {
         }),
       })
 
+      const data = await res.json().catch(() => ({}))
       if (res.ok) {
-        const data = await res.json()
         toast.success(`PT Session Signed Off`, {
           description: `Member remaining balance: ${data.remainingSessions} sessions.`,
         })
         setCoachNoteText('')
+        window.dispatchEvent(new Event('dna360_pt_sessions_updated'))
         await loadTrainerData()
-        if (selectedClient) {
+        if (selectedClient && selectedClient.memberId === memberId) {
           setSelectedClient((prev) => (prev ? { ...prev, ptSessionsRemaining: data.remainingSessions } : null))
         }
       } else {
-        // Fallback simulation for local state
-        setClients((prev) =>
-          prev.map((c) =>
-            c.memberId === memberId
-              ? { ...c, ptSessionsRemaining: Math.max(0, c.ptSessionsRemaining - 1) }
-              : c
-          )
-        )
-        if (selectedClient && selectedClient.memberId === memberId) {
-          setSelectedClient((prev) =>
-            prev ? { ...prev, ptSessionsRemaining: Math.max(0, prev.ptSessionsRemaining - 1) } : null
-          )
-        }
-        toast.success(`PT Session Signed Off`, {
-          description: `1 PT credit deducted. Remaining: ${Math.max(0, (selectedClient?.ptSessionsRemaining ?? 1) - 1)} sessions.`,
-        })
-        setCoachNoteText('')
+        toast.error(data.error || 'Could not deduct PT session')
       }
     } catch {
-      toast.error('Network error')
+      toast.error('Network error while recording PT session')
     } finally {
       setIsSigningOff(false)
+    }
+  }
+
+  const handleAssignProgram = async () => {
+    if (!selectedClient || !selectedProgramId) return
+    setIsAssigningProgram(true)
+    try {
+      const res = await fetch('/api/training/trainer/assign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          memberId: selectedClient.memberId,
+          programId: selectedProgramId,
+          adaptationPolicy: assignPolicy,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast.error(data.error || 'Failed to assign program')
+      } else {
+        toast.success('Program assigned to client', {
+          description: `Syncing workout split to ${selectedClient.memberName}'s portal.`,
+        })
+        setAssignModalOpen(false)
+        await loadTrainerData()
+      }
+    } catch {
+      toast.error('Network error while assigning program')
+    } finally {
+      setIsAssigningProgram(false)
     }
   }
 
@@ -277,10 +287,18 @@ export default function TrainerClientsPage() {
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => toast.success('WhatsApp check-ins queued via Pinnacle CRM')}
+            onClick={() => {
+              const firstAlert = adherenceAlerts[0]
+              const match = firstAlert ? clients.find((c) => c.memberId === firstAlert.memberId) : null
+              if (match?.phone) {
+                openClientWhatsApp(match.phone, match.memberName, user?.name)
+              } else {
+                toast.error('No phone number found for flagged client')
+              }
+            }}
             className="text-xs text-[var(--amber)] border-[rgba(245,158,11,0.3)] shrink-0 cursor-pointer"
           >
-            Send WhatsApp Check-ins
+            Message Top Inactive
           </Button>
         </Card>
       )}
@@ -491,6 +509,46 @@ export default function TrainerClientsPage() {
                       <span>Week {selectedClient.weekCurrent} of {selectedClient.weekTotal}</span>
                       <span>{selectedClient.adherencePct}% Adherence</span>
                     </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setAssignModalOpen((v) => !v)}
+                      className="mt-3 w-full justify-center text-xs"
+                    >
+                      {assignModalOpen ? 'Hide Assign Program' : 'Assign / Switch Program'}
+                    </Button>
+                    {assignModalOpen && (
+                      <div className="mt-3 pt-3 border-t border-[var(--line)] space-y-2.5">
+                        <select
+                          value={selectedProgramId}
+                          onChange={(e) => setSelectedProgramId(e.target.value)}
+                          className="w-full h-8 px-2.5 text-xs rounded-lg bg-[var(--surface-2)] border border-[var(--line)] text-white"
+                        >
+                          {availablePrograms.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} ({p.weeks}w · {p.daysPerWeek}d/wk)
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={assignPolicy}
+                          onChange={(e) => setAssignPolicy(e.target.value as AdaptationPolicy)}
+                          className="w-full h-8 px-2.5 text-xs rounded-lg bg-[var(--surface-2)] border border-[var(--line)] text-white"
+                        >
+                          <option value="FLEXIBLE">Flexible Adaptation</option>
+                          <option value="STRICT">Strict Trainer Lock</option>
+                        </select>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={isAssigningProgram || !selectedProgramId}
+                          onClick={handleAssignProgram}
+                          className="w-full justify-center text-xs"
+                        >
+                          {isAssigningProgram ? 'Assigning...' : 'Confirm Program Assignment'}
+                        </Button>
+                      </div>
+                    )}
                   </div>
 
                   {/* PT Sessions Ledger */}

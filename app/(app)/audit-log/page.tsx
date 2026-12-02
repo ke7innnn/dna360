@@ -14,6 +14,7 @@ import Badge from '@/components/app/ui/badge'
 import PageHeader from '@/components/app/ui/PageHeader'
 import AuditDetailModal from '@/components/app/audit/AuditDetailModal'
 import { getAuditLogs } from '@/lib/audit'
+import { useRealtimeSync } from '@/hooks/useRealtimeSync'
 import { formatDateTime } from '@/lib/utils'
 import type { AuditLogEntry, AuditAction } from '@/types/auth'
 import { toast } from '@/components/app/ui/toast'
@@ -29,7 +30,7 @@ export default function AuditLogPage() {
   const [page, setPage] = useState(1)
   const pageSize = 12
 
-  const refreshLogs = () => {
+  const refreshLogs = React.useCallback(() => {
     const data = getAuditLogs({
       search,
       action: actionFilter,
@@ -39,7 +40,7 @@ export default function AuditLogPage() {
     fetch('/api/members?includeAuditLogs=true')
       .then((res) => (res.ok ? res.json() : null))
       .then((remote) => {
-        if (Array.isArray(remote?.auditLogs) && remote.auditLogs.length > 0) {
+        if (Array.isArray(remote?.auditLogs)) {
           const allLocal = getAuditLogs()
           const map = new Map<string, AuditLogEntry>()
           for (const l of allLocal) {
@@ -66,15 +67,18 @@ export default function AuditLogPage() {
         }
       })
       .catch(() => null)
-  }
+  }, [search, actionFilter, entityFilter])
 
   useEffect(() => {
     refreshLogs()
+  }, [refreshLogs])
 
-    const handleNewLog = () => refreshLogs()
-    window.addEventListener('dna360_audit_appended', handleNewLog)
-    return () => window.removeEventListener('dna360_audit_appended', handleNewLog)
-  }, [search, actionFilter, entityFilter])
+  useRealtimeSync({
+    tables: ['CoachNote'],
+    onSync: refreshLogs,
+    localEvents: ['dna360_audit_appended'],
+    channelKey: 'audit_logs',
+  })
 
   const actionStatusMap: Record<string, string> = {
     CREATE: 'ok',
@@ -82,7 +86,7 @@ export default function AuditLogPage() {
     UPDATE: 'warn',
     DELETE: 'danger',
     REVOKE_SESSION: 'danger',
-    OVERRIDE: 'warn',
+    CHECKIN_OVERRIDE: 'warn',
     LOGOUT: 'neutral',
   }
 
@@ -197,7 +201,7 @@ export default function AuditLogPage() {
 
   const quickFilters = [
     { id: 'all', label: 'All Events' },
-    { id: 'OVERRIDE', label: 'Security Overrides' },
+    { id: 'CHECKIN_OVERRIDE', label: 'Security Overrides' },
     { id: 'LOGIN', label: 'Authentication' },
     { id: 'CREATE', label: 'Creations' },
     { id: 'UPDATE', label: 'Updates' },
@@ -233,7 +237,7 @@ export default function AuditLogPage() {
         />
         <StatTile
           label="SECURITY OVERRIDES"
-          value={logs.filter((l) => l.action === 'OVERRIDE').length}
+          value={logs.filter((l) => l.action === 'CHECKIN_OVERRIDE').length}
           unit="MANUAL GRANTS"
           icon={<ShieldCheck className="w-4 h-4 text-[var(--accent)]" />}
           delta={{ text: 'Front desk overrides', type: 'warn' }}
@@ -245,11 +249,11 @@ export default function AuditLogPage() {
           icon={<KeyRound className="w-4 h-4 text-[var(--amber)]" />}
         />
         <StatTile
-          label="STORAGE INTEGRITY"
-          value="100%"
-          unit="HASH VERIFIED"
+          label="DISTINCT ACTORS"
+          value={new Set(logs.map((l) => l.actor.name)).size}
+          unit="STAFF LOGS"
           icon={<Lock className="w-4 h-4 text-[var(--green)]" />}
-          delta={{ text: 'Zero anomalies', type: 'ok' }}
+          delta={{ text: 'Supabase backed', type: 'ok' }}
         />
       </div>
 

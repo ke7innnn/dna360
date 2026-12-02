@@ -6,6 +6,7 @@ import { Modal } from '@/components/app/ui/modal'
 import { Button } from '@/components/app/ui/button'
 import { Input } from '@/components/app/ui/input'
 import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from '@/components/app/ui/select'
+import { useAuth } from '@/context/AuthContext'
 import { saveWorkoutProgram } from '@/lib/trainers'
 import type { PTClient, WorkoutProgram, WorkoutDay, ExerciseItem } from '@/types/trainer'
 import { toast } from '@/components/app/ui/toast'
@@ -23,11 +24,13 @@ export default function ProgramBuilderModal({
   onOpenChange: (open: boolean) => void
   onSaved?: () => void
 }) {
+  const { user } = useAuth()
   const [title, setTitle] = useState('')
   const [splitType, setSplitType] = useState<WorkoutProgram['splitType']>('PPL')
   const [weeksCount, setWeeksCount] = useState(8)
   const [notes, setNotes] = useState('')
   const [days, setDays] = useState<WorkoutDay[]>([])
+  const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (program) {
@@ -88,27 +91,58 @@ export default function ProgramBuilderModal({
     setDays(updatedDays)
   }
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!client || !title.trim()) return
+    if (!client || !title.trim() || saving) return
 
-    saveWorkoutProgram({
-      id: program?.id || `prog_${Date.now()}`,
-      clientId: client.id,
-      clientName: client.name,
-      trainerId: 'usr_trainer_01',
-      trainerName: 'Rajesh Poojary',
-      title: title.trim(),
-      splitType,
-      startDate: new Date().toISOString().slice(0, 10),
-      weeksCount,
-      days,
-      notes: notes.trim() || undefined,
-    })
+    setSaving(true)
+    try {
+      const res = await fetch('/api/training/programs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'BUILD_CUSTOM',
+          clientId: client.id,
+          name: title.trim(),
+          goal: 'MUSCLE_GAIN',
+          weeks: weeksCount,
+          daysPerWeek: days.length,
+          notes: notes.trim() || undefined,
+          visibility: 'PRIVATE',
+          days,
+        }),
+      })
 
-    toast.success(`Workout Program Saved: ${title}`)
-    if (onSaved) onSaved()
-    onOpenChange(false)
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        toast.error(err.error || 'Could not save workout program to Supabase')
+        setSaving(false)
+        return
+      }
+
+      saveWorkoutProgram({
+        id: program?.id || `prog_${Date.now()}`,
+        clientId: client.id,
+        clientName: client.name,
+        trainerId: user?.id || 'usr_staff_03',
+        trainerName: user?.name || 'Trainer',
+        title: title.trim(),
+        splitType,
+        startDate: new Date().toISOString().slice(0, 10),
+        weeksCount,
+        days,
+        notes: notes.trim() || undefined,
+        skipRemoteSync: true,
+      })
+
+      toast.success(`Workout Program Saved & Synced: ${title}`)
+      if (onSaved) onSaved()
+      onOpenChange(false)
+    } catch {
+      toast.error('Network error saving workout program')
+    } finally {
+      setSaving(false)
+    }
   }
 
   if (!client) return null

@@ -113,9 +113,9 @@ export default function InvoiceModal({
                 Membership &amp; Tax Metadata
               </span>
               <p>Activation Date: <strong className="text-white font-mono">{invoice.activationDate || invoice.issueDate}</strong></p>
-              <p>Expiry Date: <strong className="text-emerald-400 font-mono">{invoice.expiryDate || '2027-09-28'}</strong></p>
+              <p>Expiry Date: <strong className="text-emerald-400 font-mono">{invoice.expiryDate || '—'}</strong></p>
               <p>Place of Supply: <strong>27-Maharashtra</strong></p>
-              <p>Sales Rep: <strong>{invoice.salesRepName || 'Rajesh Poojary'}</strong></p>
+              <p>Sales Rep: <strong>{invoice.salesRepName || 'Front Desk'}</strong></p>
               <p>Reverse Charge: <strong>No</strong></p>
             </div>
           </div>
@@ -173,12 +173,18 @@ export default function InvoiceModal({
           <div className="flex flex-col sm:flex-row justify-between items-start gap-4 pt-2">
             <div className="space-y-2 text-[0.6875rem] text-[var(--app-text-muted)] max-w-sm">
               <p><strong>Bank Details for Remittance:</strong></p>
-              <div className="font-sans tabular-nums text-xs bg-[var(--app-glass-bg)] p-2.5 rounded-lg border border-[var(--app-glass-border)] space-y-0.5">
-                <p>Bank: {bank.bankName || 'Axis Bank'}</p>
-                <p>A/C: {bank.accountNumber || '921020038912345'}</p>
-                <p>IFSC: {bank.ifscCode || 'UTIB0000123'}</p>
-                <p>Branch: {bank.branchName || 'Powai Branch'}</p>
-              </div>
+              {bank.accountNumber ? (
+                <div className="font-sans tabular-nums text-xs bg-[var(--app-glass-bg)] p-2.5 rounded-lg border border-[var(--app-glass-border)] space-y-0.5">
+                  <p>Bank: {bank.bankName || '—'}</p>
+                  <p>A/C: {bank.accountNumber}</p>
+                  <p>IFSC: {bank.ifscCode || '—'}</p>
+                  <p>Branch: {bank.branchName || 'Powai Branch'}</p>
+                </div>
+              ) : (
+                <div className="text-xs bg-[var(--app-glass-bg)] p-2.5 rounded-lg border border-[var(--app-glass-border)] text-[var(--app-text-muted)]">
+                  Bank remittance details not yet configured in Settings → Bank Details.
+                </div>
+              )}
             </div>
 
             <div className="w-full sm:w-72 space-y-1.5 text-xs font-sans tabular-nums text-right">

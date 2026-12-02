@@ -268,6 +268,16 @@ export async function esslUnlockDoor(
  * Provisions or updates a member in eBioServer with exact membership start & expiry dates
  * so the door hardware automatically grants access while active and blocks after expiry.
  */
+export function toEsslNumericPin(code: string): string {
+  const digits = String(code || '').replace(/\D/g, '')
+  if (!digits) return code
+  // Preserve last 2 digits of 4-digit year + sequence (e.g. 20250001 -> 250001, 20260001 -> 260001)
+  if (digits.length >= 6 && /^20\d{2}/.test(digits)) {
+    return digits.slice(2).replace(/^0+/, '') || digits.slice(2)
+  }
+  return digits.replace(/^0+/, '') || digits
+}
+
 export async function esslSyncMemberWithExpiry(
   member: {
     memberCode: string
@@ -282,7 +292,7 @@ export async function esslSyncMemberWithExpiry(
   const cfg = { ...DEFAULT_ESSL_CONFIG, ...customConfig }
   const fromDate = member.expiryFrom.slice(0, 10)
   const toDate = member.expiryTo.slice(0, 10)
-  const numericPin = member.memberCode.replace(/\D/g, '').replace(/^202\d/, '').replace(/^0+/, '') || member.memberCode
+  const numericPin = toEsslNumericPin(member.memberCode)
   const startCompact = fromDate.replace(/-/g, '')
   const endCompact = toDate.replace(/-/g, '')
   queueAdmsCommand(
@@ -320,7 +330,7 @@ export async function esslBlockUnblockMember(
 ): Promise<EsslSoapCallResult> {
   const cfg = { ...DEFAULT_ESSL_CONFIG, ...customConfig }
   const targetSerial = deviceCode || cfg.deviceCode
-  const numericPin = employeeCode.replace(/\D/g, '').replace(/^202\d/, '').replace(/^0+/, '') || employeeCode
+  const numericPin = toEsslNumericPin(employeeCode)
   if (action === 'Block') {
     queueAdmsCommand(
       targetSerial,

@@ -1,11 +1,13 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import { CheckCircle, Dumbbell, Star, MessageSquare } from 'lucide-react'
 import { Modal } from '@/components/app/ui/modal'
 import { Button } from '@/components/app/ui/button'
 import { Input } from '@/components/app/ui/input'
 import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from '@/components/app/ui/select'
+import { useAuth } from '@/context/AuthContext'
+import { getPendingConfig } from '@/lib/settings'
 import { logPTSession, getTrainerClients } from '@/lib/trainers'
 import { formatINR } from '@/lib/utils'
 import type { PTClient } from '@/types/trainer'
@@ -23,7 +25,8 @@ export default function LogSessionModal({
   onOpenChange: (open: boolean) => void
   onSessionLogged?: () => void
 }) {
-  const clients = getTrainerClients()
+  const { user } = useAuth()
+  const [clients, setClients] = useState<PTClient[]>(() => getTrainerClients(user?.id))
   const [selectedClientId, setSelectedClientId] = useState(initialClient?.id || clients[0]?.id || '')
   const [workoutFocus, setWorkoutFocus] = useState('Upper Body Incline Pressing & Triceps')
   const [durationMinutes, setDurationMinutes] = useState(60)
@@ -31,32 +34,103 @@ export default function LogSessionModal({
   const [feedback, setFeedback] = useState('')
   const [loading, setLoading] = useState(false)
 
-  const selectedClient = clients.find((c) => c.id === selectedClientId) || initialClient
+  useEffect(() => {
+    if (initialClient?.id) {
+      setSelectedClientId(initialClient.id)
+    }
+  }, [initialClient?.id, open])
 
-  const handleSubmit = (e: React.FormEvent) => {
+  useEffect(() => {
+    if (!open) return
+    fetch('/api/training/trainer/clients')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.clients) && data.clients.length > 0) {
+          const mapped: PTClient[] = data.clients.map((c: any) => ({
+            id: c.memberId,
+            name: c.memberName,
+            phone: c.phone || '',
+            email: null,
+            memberCode: c.memberCode || '',
+            planName: c.programName || 'Personal Training',
+            ptSessionsRemaining: c.ptSessionsRemaining ?? 0,
+            ptSessionsTotal: c.ptSessionsTotal ?? 0,
+            ptTier: 'premium',
+            primaryGoal: c.coachingMode || 'PT Coaching',
+            currentWeightKg: 0,
+            targetWeightKg: 0,
+            bodyFatPct: 0,
+            lastSessionDate: c.lastLoggedSessionDate || undefined,
+            consentComplete: true,
+          }))
+          setClients(mapped)
+          if (!selectedClientId && !initialClient?.id && mapped[0]?.id) {
+            setSelectedClientId(mapped[0].id)
+          }
+        }
+      })
+      .catch(() => null)
+  }, [open])
+
+  const selectedClient = clients.find((c) => c.id === selectedClientId) || initialClient
+  const pendingCfg = getPendingConfig()
+  const estimatedCommissionMinor = pendingCfg.pt_commission_basis
+    ? Math.round((169900 * pendingCfg.pt_commission_pct) / 100)
+    : 0
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!selectedClient) return
 
     setLoading(true)
+    const trainerId = user?.id || 'usr_staff_03'
+    const trainerName = user?.name || 'Trainer'
+    try {
+      const res = await fetch('/api/pt-ledger', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          memberId: selectedClient.id,
+          trainerId,
+          trainerName,
+          workoutFocus: workoutFocus.trim(),
+          durationMinutes,
+          rating,
+          clientFeedback: feedback.trim() || undefined,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast.error(data.error || 'Could not log PT session')
+        setLoading(false)
+        return
+      }
 
-    const log = logPTSession({
-      clientId: selectedClient.id,
-      clientName: selectedClient.name,
-      trainerId: 'usr_trainer_01',
-      trainerName: 'Rajesh Poojary',
-      workoutFocus: workoutFocus.trim(),
-      durationMinutes,
-      rating,
-      clientFeedback: feedback.trim() || undefined,
-    })
+      logPTSession({
+        id: data.log?.id,
+        clientId: selectedClient.id,
+        clientName: selectedClient.name,
+        trainerId,
+        trainerName,
+        workoutFocus: workoutFocus.trim(),
+        durationMinutes,
+        rating,
+        clientFeedback: feedback.trim() || undefined,
+        skipRemoteSync: true,
+      })
 
-    setLoading(false)
-    toast.success(`PT Session Logged for ${selectedClient.name}`, {
-      description: `Deducted 1 session. ₹800 commission credited to ledger.`,
-    })
+      toast.success(`PT Session Logged for ${selectedClient.name}`, {
+        description: `Remaining PT balance: ${data.remaining ?? Math.max(0, selectedClient.ptSessionsRemaining - 1)} sessions.`,
+      })
 
-    if (onSessionLogged) onSessionLogged()
-    onOpenChange(false)
+      setFeedback('')
+      if (onSessionLogged) onSessionLogged()
+      onOpenChange(false)
+    } catch {
+      toast.error('Network error while saving PT session')
+    } finally {
+      setLoading(false)
+    }
   }
 
   return (
@@ -146,12 +220,16 @@ export default function LogSessionModal({
           <div className="flex justify-between text-[var(--app-text-secondary)]">
             <span>Remaining Client Package:</span>
             <span className="font-bold text-[var(--app-text-primary)]">
-              {selectedClient ? selectedClient.ptSessionsRemaining - 1 : 0} sessions
+              {selectedClient ? Math.max(0, selectedClient.ptSessionsRemaining - 1) : 0} sessions
             </span>
           </div>
           <div className="flex justify-between text-[var(--app-success)] font-bold">
             <span>Trainer Commission Credited:</span>
-            <span>+₹800 (Accrued MTD)</span>
+            <span>
+              {estimatedCommissionMinor > 0
+                ? `+${formatINR(estimatedCommissionMinor)} (${pendingCfg.pt_commission_pct}% Accrued MTD)`
+                : 'Commission rule not configured'}
+            </span>
           </div>
         </div>
 

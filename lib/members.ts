@@ -700,6 +700,19 @@ export function deleteMember(memberId: string): boolean {
     fetch(`/api/members?id=${encodeURIComponent(memberId)}`, {
       method: 'DELETE',
     }).catch(() => {})
+
+    // Also revoke physical eSSL door access upon deletion
+    if (member.member_code) {
+      fetch('/api/essl', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'BLOCK_UNBLOCK',
+          memberCode: member.member_code,
+          commandType: 'Block',
+        }),
+      }).catch(() => {})
+    }
   }
 
   logAuditEvent({

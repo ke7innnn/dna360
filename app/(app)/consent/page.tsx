@@ -41,8 +41,7 @@ export default function ConsentPage() {
   const [signingAgreement, setSigningAgreement] = useState<SignedAgreement | null>(null)
   const [signerRole, setSignerRole] = useState<SignerRole>('member')
   const [signerName, setSignerName] = useState('')
-  const [otpCode, setOtpCode] = useState('')
-  const [otpSent, setOtpSent] = useState(false)
+  const [witnessVerified, setWitnessVerified] = useState(false)
 
   // New Agreement Generation Modal
   const [newAgreementModalOpen, setNewAgreementModalOpen] = useState(false)
@@ -66,34 +65,28 @@ export default function ConsentPage() {
     return () => window.removeEventListener('dna360_agreements_updated', handleUpdate)
   }, [])
 
-  const handleSendOtp = () => {
-    setOtpSent(true)
-    toast.info('Verification OTP dispatched to registered mobile number.')
-  }
-
   const handleCompleteSign = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!signingAgreement) return
 
-    if (otpCode.trim().length < 6) {
-      toast.error('Please enter the 6-digit SMS verification code.')
+    if (!witnessVerified || !signerName.trim()) {
+      toast.error('Please enter signer name and confirm in-person staff witness sign-off.')
       return
     }
 
     try {
-      const updated = await recordSignature(
+      await recordSignature(
         signingAgreement.id,
         'usr_signer',
-        signerName || 'Signer',
+        signerName.trim(),
         signerRole,
-        `OTP_VERIFIED_${Date.now()}`
+        `IN_PERSON_WITNESS_POWAI_${Date.now()}`
       )
-      toast.success(`E-Signature recorded for ${signerRole.toUpperCase()}`, {
-        description: 'Document hash verified against immutable snapshot.',
+      toast.success(`In-Person Consent Recorded for ${signerRole.toUpperCase()}`, {
+        description: 'Document hash verified and synced to Supabase.',
       })
       setSignModalOpen(false)
-      setOtpSent(false)
-      setOtpCode('')
+      setWitnessVerified(false)
       refreshData()
     } catch (err: any) {
       toast.error(err.message || 'Signing failed')
@@ -274,21 +267,21 @@ export default function ConsentPage() {
           </div>
 
           <div className="p-4 rounded-[var(--r-md)] bg-[var(--surface-2)] border border-[var(--line)] space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="font-ui text-xs text-[var(--ink)] font-semibold">SMS OTP Authorization</span>
-              <Button type="button" variant="secondary" size="sm" onClick={handleSendOtp}>
-                {otpSent ? 'Resend OTP' : 'Send OTP'}
-              </Button>
-            </div>
-            {otpSent && (
-              <Input
-                label="Enter 6-Digit SMS Verification Code"
-                placeholder="6-digit OTP"
-                value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value)}
+            <p className="font-ui text-xs text-[var(--ink)] font-semibold">
+              In-Person Identity &amp; Studio Witness Confirmation
+            </p>
+            <label className="flex items-start gap-2.5 text-xs text-[var(--muted)] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={witnessVerified}
+                onChange={(e) => setWitnessVerified(e.target.checked)}
+                className="mt-0.5 rounded border-[var(--line)] accent-[var(--accent)]"
                 required
               />
-            )}
+              <span>
+                I confirm the signer&apos;s identity was verified in person at DNA 360 Powai Front Desk and all agreement clauses were reviewed before signing.
+              </span>
+            </label>
           </div>
 
           <div className="flex justify-end gap-2.5 pt-3 border-t border-[var(--line)]">

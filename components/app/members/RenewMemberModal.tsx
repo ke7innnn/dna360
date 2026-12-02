@@ -188,7 +188,7 @@ export default function RenewMemberModal({
     setLoading(true)
     try {
       const { openRazorpayCheckout } = await import('@/lib/razorpay')
-      const { buildLineItem } = await import('@/lib/billing')
+      const { buildLineItem, issueInvoice } = await import('@/lib/billing')
       const lineItem = buildLineItem({
         productId: selectedPlan.id,
         description: selectedPlan.name,
@@ -199,21 +199,26 @@ export default function RenewMemberModal({
         taxRate: selectedPlan.tax_rate || 0.05,
       })
 
+      const pendingInv = issueInvoice({
+        memberId: member.id,
+        memberName: member.name,
+        memberPhone: member.phone,
+        memberEmail: member.email || undefined,
+        items: [lineItem],
+        payments: [],
+        salesRepId: 'usr_staff',
+        salesRepName: 'Front Desk',
+        notes: `Renewal Razorpay Checkout: ${selectedPlan.name}`,
+        createdBy: { id: 'usr_staff', name: 'Front Desk', role: 'Staff' },
+      })
+
       const res = await fetch('/api/razorpay/create-order', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          amountMinor: netInclusiveMinor,
-          invoiceData: {
-            grandTotalMinor: netInclusiveMinor,
-            items: [lineItem],
-          },
+          invoiceId: pendingInv.id,
+          invoiceData: pendingInv,
           receipt: `rcpt_rnw_${Date.now()}`,
-          notes: {
-            memberId: member.id,
-            memberName: member.name,
-            planName: selectedPlan.name,
-          },
         }),
       })
 
@@ -233,18 +238,22 @@ export default function RenewMemberModal({
           contact: member.phone || '',
         },
         onSuccess: async (rzpRes) => {
-          try {
-            await fetch('/api/razorpay/verify-payment', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                orderId: rzpRes.razorpay_order_id,
-                paymentId: rzpRes.razorpay_payment_id,
-                signature: rzpRes.razorpay_signature,
-              }),
+          const vRes = await fetch('/api/razorpay/verify-payment', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              orderId: rzpRes.razorpay_order_id,
+              paymentId: rzpRes.razorpay_payment_id,
+              signature: rzpRes.razorpay_signature,
+            }),
+          })
+          const vData = await vRes.json().catch(() => ({}))
+          if (!vRes.ok || !vData.verified) {
+            setLoading(false)
+            toast.error('Payment Verification Failed', {
+              description: vData?.error || 'Could not confirm Razorpay payment. Renewal aborted.',
             })
-          } catch (e) {
-            console.warn('Verification warning:', e)
+            return
           }
 
           processRenewal(rzpRes.razorpay_payment_id, 'Razorpay Live')

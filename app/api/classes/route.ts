@@ -188,7 +188,15 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json()
 
+    const caller = authSession.user as any
+    const callerRoleSlug = String(caller.role?.slug || '').toUpperCase()
+    const callerIsMember = caller.type === 'MEMBER' || callerRoleSlug === 'MEMBER'
+
     if (body.action === 'CREATE_SESSION') {
+      const staffCreatorRoles = ['OWNER', 'OWNER_ADMIN', 'HEAD_TRAINER', 'TRAINER', 'GENERAL_TRAINER', 'FRONT_DESK', 'SUPERVISOR', 'MANAGER']
+      if (callerIsMember || !staffCreatorRoles.includes(callerRoleSlug)) {
+        return NextResponse.json({ error: 'Forbidden: Staff role required to create studio classes.' }, { status: 403 })
+      }
       const s = body.session
       if (!s || !s.title || !s.date || !s.startTime) {
         return NextResponse.json({ error: 'Invalid session payload' }, { status: 400 })
@@ -238,14 +246,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, session: created })
     }
 
-    const { sessionId, memberId, useAdjustmentCredit } = body
-    const caller = authSession.user as any
-    const callerIsMember =
-      caller.type === 'MEMBER' || String(caller.role?.slug || '').toUpperCase() === 'MEMBER'
-    // Members can only book for themselves and can never use admin override
-    if (callerIsMember && memberId !== caller.id) {
-      return NextResponse.json({ error: 'You can only book classes for your own account.' }, { status: 403 })
-    }
+    const { sessionId, useAdjustmentCredit } = body
+    const memberId = callerIsMember ? caller.id : body.memberId
     const isAdminOverride = !callerIsMember && !!body.isAdminOverride
 
     if (!sessionId || !memberId) {
@@ -283,9 +285,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Member not found' }, { status: 404 })
     }
 
-    if (member.status === 'blacklisted' || member.status === 'inactive') {
+    if (member.blacklisted || member.status === 'blacklisted' || member.status === 'inactive' || member.status === 'frozen') {
       return NextResponse.json(
-        { error: `Account is ${member.status}. Bookings are disabled.` },
+        { error: `Account is ${member.blacklisted ? 'blacklisted' : member.status}. Bookings are disabled.` },
         { status: 403 }
       )
     }
@@ -367,6 +369,22 @@ export async function POST(req: NextRequest) {
             adjustmentCreditsRemaining: { decrement: 1 },
           },
         })
+      } else if (currentSession.category === 'reformer_pilates') {
+        const pilatesMs = dbMemberships.find(
+          (m) =>
+            (m.category === 'reformer_pilates' || /pilates/i.test(m.productName || '')) &&
+            m.sessionsRemaining !== null &&
+            m.sessionsRemaining > 0
+        )
+        if (pilatesMs) {
+          await tx.membership.updateMany({
+            where: { id: pilatesMs.id, sessionsRemaining: { gt: 0 } },
+            data: {
+              sessionsRemaining: { decrement: 1 },
+              sessionsConsumed: { increment: 1 },
+            },
+          })
+        }
       }
 
       if (currentSession.bookedCount < currentSession.capacity) {
@@ -452,8 +470,14 @@ export async function PATCH(req: NextRequest) {
 
     const body = await req.json()
     const { action, sessionId, bookingId, memberId, status } = body
+    const callerRole = String(session.user.role?.slug || '').toUpperCase()
+    const isMemberCaller = session.user.type === 'MEMBER' || callerRole === 'MEMBER'
+    const allowedAttendanceRoles = ['OWNER', 'OWNER_ADMIN', 'HEAD_TRAINER', 'TRAINER', 'GENERAL_TRAINER', 'FRONT_DESK', 'SUPERVISOR', 'MANAGER']
 
     if (action === 'MARK_ATTENDANCE') {
+      if (isMemberCaller || !allowedAttendanceRoles.includes(callerRole)) {
+        return NextResponse.json({ error: 'Forbidden: Only instructors or front-desk staff can mark attendance.' }, { status: 403 })
+      }
       if (!sessionId || !status) {
         return NextResponse.json({ error: 'sessionId and status are required' }, { status: 400 })
       }
@@ -502,14 +526,15 @@ export async function DELETE(req: NextRequest) {
     }
 
     const body = await req.json()
-    const { sessionId, memberId, bookingId } = body
+    const { sessionId, bookingId } = body
     const caller = authSession.user as any
     const callerIsMember =
       caller.type === 'MEMBER' || String(caller.role?.slug || '').toUpperCase() === 'MEMBER'
     // Members can only cancel their own bookings and never use admin override
     const isAdminOverride = !callerIsMember && !!body.isAdminOverride
+    const memberId = callerIsMember ? caller.id : body.memberId
     if (callerIsMember) {
-      if (memberId && memberId !== caller.id) {
+      if (body.memberId && body.memberId !== caller.id) {
         return NextResponse.json({ error: 'You can only cancel your own bookings.' }, { status: 403 })
       }
       if (bookingId) {
@@ -567,6 +592,31 @@ export async function DELETE(req: NextRequest) {
           cancelledAt: new Date(),
         },
       })
+
+      // Refund Reformer Pilates session credit on timely cancellation
+      if (session.category === 'reformer_pilates') {
+        const pilatesMs = await tx.membership.findFirst({
+          where: {
+            memberId: booking.memberId,
+            status: 'active',
+            OR: [
+              { category: 'reformer_pilates' },
+              { productName: { contains: 'Pilates', mode: 'insensitive' } },
+            ],
+            sessionsConsumed: { gt: 0 },
+          },
+          orderBy: { expiryDate: 'desc' },
+        })
+        if (pilatesMs && pilatesMs.sessionsRemaining !== null) {
+          await tx.membership.update({
+            where: { id: pilatesMs.id },
+            data: {
+              sessionsRemaining: { increment: 1 },
+              sessionsConsumed: { decrement: 1 },
+            },
+          })
+        }
+      }
 
       if (wasConfirmed) {
         // Promote next waitlisted member if any

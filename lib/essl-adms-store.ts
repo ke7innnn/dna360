@@ -315,6 +315,15 @@ export async function getAdmsDeviceStatus(serialNumber?: string): Promise<AdmsDe
   }
 }
 
+export function formatAdmsPin(code: string): string {
+  const digits = String(code || '').replace(/\D/g, '')
+  if (!digits) return code
+  if (digits.length >= 6 && /^20\d{2}/.test(digits)) {
+    return digits.slice(2).replace(/^0+/, '') || digits.slice(2)
+  }
+  return digits.replace(/^0+/, '') || digits
+}
+
 /**
  * Helper to build ADMS USERINFO sync command string for an active/updated member.
  */
@@ -327,9 +336,7 @@ export function buildAdmsUserSyncCommand(member: {
 }): string {
   const fromDate = member.expiryFrom.slice(0, 10)
   const toDate = member.expiryTo.slice(0, 10)
-  const numericPin =
-    member.memberCode.replace(/\D/g, '').replace(/^202\d/, '').replace(/^0+/, '') ||
-    member.memberCode
+  const numericPin = formatAdmsPin(member.memberCode)
   const startCompact = fromDate.replace(/-/g, '')
   const endCompact = toDate.replace(/-/g, '')
   return `DATA UPDATE USERINFO PIN=${numericPin}\tName=${member.name.slice(0, 24)}\tPri=0\tPasswd=\tCard=${member.cardNumber || ''}\tGrp=1\tTZ=0000000100000000\tStartDatetime=${startCompact}\tEndDatetime=${endCompact}`
@@ -342,8 +349,7 @@ export function buildAdmsBlockCommand(
   employeeCode: string,
   action: 'Block' | 'Unblock'
 ): string {
-  const numericPin =
-    employeeCode.replace(/\D/g, '').replace(/^202\d/, '').replace(/^0+/, '') || employeeCode
+  const numericPin = formatAdmsPin(employeeCode)
   if (action === 'Block') {
     return `DATA UPDATE USERINFO PIN=${numericPin}\tGrp=99\tTZ=0000000000000000\tEndDatetime=20200101`
   }

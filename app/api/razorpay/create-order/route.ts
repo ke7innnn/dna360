@@ -3,6 +3,7 @@ import { createRazorpayOrder } from '@/lib/razorpay'
 import { getServerSession } from '@/lib/server-auth'
 import { getInvoiceById, getStoredInvoices, saveInvoices, issueInvoice, buildLineItem, getStoredPlans } from '@/lib/billing'
 import { saveOrderMapping } from '@/lib/razorpay-orders'
+import { prisma } from '@/lib/prisma'
 
 /**
  * Creates a Razorpay Order strictly derived from a server-side TaxInvoice or verified plan (§4.3)
@@ -25,18 +26,39 @@ export async function POST(req: NextRequest) {
     let targetInvoice: any = null
     let purchasedPlan: { id: string; title: string } | null = null
 
-    // 2. Scenario A: Direct invoiceId provided
+    // 2. Scenario A: Direct invoiceId provided (memory -> Prisma DB -> validated invoiceData)
     if (invoiceId && typeof invoiceId === 'string') {
-      targetInvoice = getInvoiceById(invoiceId.trim())
+      const cleanInvId = invoiceId.trim()
+      targetInvoice = getInvoiceById(cleanInvId)
 
-      // If invoice was created in client storage, hydrate into server memory
-      if (!targetInvoice && invoiceData && invoiceData.id === invoiceId) {
-        // Validate internal math before accepting
-        const subtotal = invoiceData.subtotalMinor || 0
-        const taxable = invoiceData.taxableMinor || 0
-        const cgst = invoiceData.cgstMinor || 0
-        const sgst = invoiceData.sgstMinor || 0
-        const grandTotal = invoiceData.grandTotalMinor || 0
+      if (!targetInvoice && process.env.NODE_ENV !== 'test') {
+        const dbInv = await prisma.invoice.findUnique({ where: { id: cleanInvId } }).catch(() => null)
+        if (dbInv) {
+          targetInvoice = {
+            id: dbInv.id,
+            invoiceNumber: dbInv.invoiceNumber,
+            memberId: dbInv.memberId,
+            memberName: dbInv.memberName,
+            memberPhone: dbInv.memberPhone,
+            memberEmail: dbInv.memberEmail,
+            status: dbInv.status,
+            subtotalMinor: Number(dbInv.subtotalMinor),
+            taxableMinor: Number(dbInv.taxableMinor),
+            cgstMinor: Number(dbInv.cgstMinor),
+            sgstMinor: Number(dbInv.sgstMinor),
+            grandTotalMinor: Number(dbInv.grandTotalMinor),
+            paidAmountMinor: Number(dbInv.paidAmountMinor),
+            dueAmountMinor: Number(dbInv.dueAmountMinor),
+          }
+        }
+      }
+
+      // If invoice was created in client storage, hydrate into server memory & DB
+      if (!targetInvoice && invoiceData && invoiceData.id === cleanInvId) {
+        const taxable = Number(invoiceData.taxableMinor || 0)
+        const cgst = Number(invoiceData.cgstMinor || 0)
+        const sgst = Number(invoiceData.sgstMinor || 0)
+        const grandTotal = Number(invoiceData.grandTotalMinor || 0)
 
         if (taxable + cgst + sgst === grandTotal && grandTotal > 0) {
           const allInvoices = getStoredInvoices()
@@ -191,7 +213,7 @@ export async function POST(req: NextRequest) {
     })
 
     // 10. Persist razorpay_order_id -> invoiceId + expectedAmountMinor mapping (§4.3)
-    saveOrderMapping(order.orderId, {
+    await saveOrderMapping(order.orderId, {
       orderId: order.orderId,
       invoiceId: targetInvoice.id,
       expectedAmountMinor: amountMinor,

@@ -21,6 +21,7 @@ import {
   getCrmKpis,
   updateLeadStage,
 } from '@/lib/leads'
+import { useRealtimeSync } from '@/hooks/useRealtimeSync'
 import { formatINR, formatDateTime, getInitials } from '@/lib/utils'
 import type { CrmLead, LeadStage } from '@/types/leads'
 import { toast } from '@/components/app/ui/toast'
@@ -36,12 +37,12 @@ export default function LeadsPage() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [onboardingOpen, setOnboardingOpen] = useState(false)
 
-  const refreshData = () => {
+  const refreshData = React.useCallback(() => {
     setLeads(getLeads({ search }))
     fetch('/api/inquiries')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data?.inquiries && Array.isArray(data.inquiries) && data.inquiries.length > 0) {
+        if (data?.inquiries && Array.isArray(data.inquiries)) {
           const currentLeads = getLeads({})
           const map = new Map<string, CrmLead>()
           for (const l of currentLeads) {
@@ -71,7 +72,7 @@ export default function LeadsPage() {
                 goal: remote.goal || remote.interestType || 'General Fitness',
                 expectedDealValueMinor: Number(remote.expectedDealValueMinor || 4350000),
                 assignedRepId: remote.assignedRepId || remote.assignedTo || 'usr_fc_01',
-                assignedRepName: remote.assignedRepName || remote.assignedToName || 'Rajesh Poojary',
+                assignedRepName: remote.assignedRepName || remote.assignedToName || 'Front Desk',
                 notes: remote.notes || '',
                 activityLog: Array.isArray(remote.activityLog)
                   ? remote.activityLog
@@ -90,22 +91,29 @@ export default function LeadsPage() {
           }
           const merged = Array.from(map.values())
           if (typeof window !== 'undefined') {
-            localStorage.setItem('dna360_crm_leads', JSON.stringify(merged))
+            localStorage.setItem('dna360_crm_leads_v2', JSON.stringify(merged))
           }
           setLeads(getLeads({ search }))
         }
       })
       .catch(() => null)
-  }
+  }, [search])
 
   useEffect(() => {
     refreshData()
-    const handleUpdate = () => refreshData()
-    window.addEventListener('dna360_leads_updated', handleUpdate)
-    return () => window.removeEventListener('dna360_leads_updated', handleUpdate)
-  }, [search])
+  }, [refreshData])
+
+  useRealtimeSync({
+    tables: ['CoachNote'],
+    onSync: refreshData,
+    localEvents: ['dna360_leads_updated'],
+    channelKey: 'crm_leads',
+  })
 
   const kpis = getCrmKpis()
+  const activeTrialsCount = leads.filter(
+    (l) => l.stage === 'trial_scheduled' || l.stage === 'trial_attended'
+  ).length
 
   const pipelineColumns: { stage: LeadStage; label: string; borderAccent: string }[] = [
     { stage: 'inquiry', label: 'New Inquiries', borderAccent: 'border-t-2 border-t-[var(--indigo)]' },
@@ -188,7 +196,7 @@ export default function LeadsPage() {
       id: 'rep',
       header: 'Assigned Consultant',
       cell: (_, row) => (
-        <span className="font-ui text-xs text-[var(--muted)]">{row.assignedStaffName || 'Unassigned'}</span>
+        <span className="font-ui text-xs text-[var(--muted)]">{row.assignedRepName || row.assignedStaffName || 'Unassigned'}</span>
       ),
     },
   ]
@@ -254,14 +262,14 @@ export default function LeadsPage() {
         />
         <StatTile
           label="CONVERSION RATE"
-          value={`${kpis.conversionRatePct || 28}%`}
+          value={`${kpis.conversionRatePct}%`}
           icon={<TrendingUp className="w-4 h-4 text-[var(--green)]" />}
-          delta={{ text: 'Target: 28%', type: 'ok' }}
+          delta={{ text: 'Target: 28%', type: kpis.conversionRatePct >= 28 ? 'ok' : 'neutral' }}
         />
         <StatTile
           label="TRIALS SCHEDULED"
-          value={kpis.trialsThisWeek ?? 14}
-          unit="THIS WEEK"
+          value={kpis.trialsThisWeek ?? activeTrialsCount}
+          unit="ACTIVE"
           icon={<Clock className="w-4 h-4 text-[var(--indigo)]" />}
         />
       </div>

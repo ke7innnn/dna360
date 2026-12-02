@@ -99,9 +99,7 @@ export async function POST(req: NextRequest) {
 
       // If triggered by a member on mobile check-in, verify their live membership status first (DB + fallback)
       if (!isStaffGateOperator && isMemberSelfCheckin) {
-        let memberRecord = SEEDED_MEMBERS.find(
-          (m) => m.id === session.user.id || (session.user.phone && m.phone === session.user.phone)
-        )
+        let memberRecord: any = null
         try {
           const dbMember = await prisma.member.findFirst({
             where: {
@@ -114,47 +112,80 @@ export async function POST(req: NextRequest) {
           })
           if (dbMember) {
             const dbStatus = String(dbMember.status || '').toLowerCase()
-            if (dbStatus === 'inactive' || dbStatus === 'blacklisted' || dbStatus === 'expired' || dbMember.blacklisted) {
+            if (
+              dbStatus === 'inactive' ||
+              dbStatus === 'blacklisted' ||
+              dbStatus === 'expired' ||
+              dbStatus === 'frozen' ||
+              dbMember.blacklisted
+            ) {
               return NextResponse.json(
                 {
                   success: false,
                   error:
                     dbMember.blacklisted || dbStatus === 'blacklisted'
                       ? 'Account restricted. Please contact the front desk.'
-                      : 'Membership expired. Please renew your package to unlock the turnstile.',
-                  decision: dbMember.blacklisted || dbStatus === 'blacklisted' ? 'DENIED_BLACKLISTED' : 'DENIED_EXPIRED',
+                      : 'Membership inactive or frozen. Please contact the front desk to unlock.',
+                  decision:
+                    dbMember.blacklisted || dbStatus === 'blacklisted'
+                      ? 'DENIED_BLACKLISTED'
+                      : 'DENIED_EXPIRED',
                 },
                 { status: 403 }
               )
             }
-            if (memberRecord) {
-              const activeDbMs = dbMember.memberships?.[0]
-              memberRecord = {
-                ...memberRecord,
-                status: (dbStatus as any) || memberRecord.status,
-                active_memberships: activeDbMs?.expiryDate
-                  ? memberRecord.active_memberships.map((ms, idx) =>
-                      idx === 0 ? { ...ms, expiry_date: activeDbMs.expiryDate! } : ms
-                    )
-                  : memberRecord.active_memberships,
-              }
+            memberRecord = {
+              id: dbMember.id,
+              member_code: dbMember.memberCode,
+              name: dbMember.name,
+              phone: dbMember.phone,
+              status: dbStatus,
+              blacklisted: Boolean(dbMember.blacklisted),
+              blacklist_reason: dbMember.blacklistReason || undefined,
+              special_inclusions: dbMember.specialInclusions ? [dbMember.specialInclusions] : undefined,
+              adjustment_credits_remaining: dbMember.adjustmentCreditsRemaining ?? 0,
+              active_memberships: dbMember.memberships.map((ms) => ({
+                id: ms.id,
+                product_id: ms.productId,
+                product_name: ms.productName,
+                product_category: ms.category,
+                status: ms.status,
+                activation_date: ms.activationDate || ms.enrolmentDate,
+                expiry_date: ms.expiryDate || undefined,
+                sessions_total: ms.sessionsTotal ?? undefined,
+                sessions_consumed: ms.sessionsConsumed ?? undefined,
+                sessions_remaining: ms.sessionsRemaining ?? undefined,
+              })),
             }
           }
         } catch {
-          // fallback to local check
+          // fallback to seeded check if DB unreachable
         }
-        if (memberRecord) {
-          const check = evaluateCheckIn(memberRecord)
-          if (check.decision !== 'GRANTED' && check.decision !== 'GRANTED_GRACE_PERIOD') {
-            return NextResponse.json(
-              {
-                success: false,
-                error: check.reason,
-                decision: check.decision,
-              },
-              { status: 403 }
-            )
-          }
+        if (!memberRecord) {
+          memberRecord = SEEDED_MEMBERS.find(
+            (m) => m.id === session.user.id || (session.user.phone && m.phone === session.user.phone)
+          )
+        }
+        if (!memberRecord) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: 'Active member record not found. Please contact front desk.',
+              decision: 'DENIED_EXPIRED',
+            },
+            { status: 403 }
+          )
+        }
+        const check = evaluateCheckIn(memberRecord)
+        if (check.decision !== 'GRANTED' && check.decision !== 'GRANTED_GRACE_PERIOD') {
+          return NextResponse.json(
+            {
+              success: false,
+              error: check.reason,
+              decision: check.decision,
+            },
+            { status: 403 }
+          )
         }
       }
 
@@ -191,18 +222,27 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Missing memberCode or name' }, { status: 400 })
       }
 
-      const effectiveFrom = expiryFrom || new Date().toISOString().slice(0, 10)
-      const effectiveTo = expiryTo || '2026-12-31'
+      const todayStr = new Date().toISOString().slice(0, 10)
+      const effectiveFrom = expiryFrom || todayStr
+      const normalizedStatus = String(status || '').toLowerCase()
+      const isBlocked =
+        normalizedStatus === 'frozen' ||
+        normalizedStatus === 'blacklisted' ||
+        normalizedStatus === 'expired' ||
+        normalizedStatus === 'inactive'
+      const effectiveTo = expiryTo || (isBlocked ? '2020-01-01' : todayStr)
 
-      await queueAdmsCommandPersistent(
-        cfg.deviceCode,
-        buildAdmsUserSyncCommand({
-          memberCode,
-          name,
-          expiryFrom: effectiveFrom,
-          expiryTo: effectiveTo,
-        })
-      )
+      if (expiryTo && !isBlocked) {
+        await queueAdmsCommandPersistent(
+          cfg.deviceCode,
+          buildAdmsUserSyncCommand({
+            memberCode,
+            name,
+            expiryFrom: effectiveFrom,
+            expiryTo: effectiveTo,
+          })
+        )
+      }
 
       const syncRes = await esslSyncMemberWithExpiry(
         {
@@ -214,7 +254,7 @@ export async function POST(req: NextRequest) {
         cfg
       )
 
-      if (status === 'frozen' || status === 'blacklisted' || status === 'expired') {
+      if (isBlocked) {
         await queueAdmsCommandPersistent(cfg.deviceCode, buildAdmsBlockCommand(memberCode, 'Block'))
         await esslBlockUnblockMember(memberCode, 'Block', cfg.deviceCode, cfg)
       } else {
@@ -276,36 +316,37 @@ export async function POST(req: NextRequest) {
       })
     }
 
-    // 6. SYNC_ALL_MEMBERS — Batch sync active & grace-period members to eBioServer
+    // 6. SYNC_ALL_MEMBERS — Batch sync live Supabase active & grace-period members to eBioServer
     if (action === 'SYNC_ALL_MEMBERS') {
-      const activeMembers = SEEDED_MEMBERS.filter(
-        (m) => m.status === 'active' || m.status === 'expiring_soon' || m.status === 'grace_period'
-      )
-      // Sample/dispatch SOAP sync so we don't time out serverless function on 500+ sequential calls
-      const sampleBatch = activeMembers.slice(0, 5)
-      let lastSoap = null
-      for (const m of sampleBatch) {
-        const primaryMs = m.active_memberships?.[0]
-        const expiryFrom = primaryMs?.activation_date || m.joined_date
-        const expiryTo = primaryMs?.expiry_date || '2026-12-31'
-        await queueAdmsCommandPersistent(
-          cfg.deviceCode,
-          buildAdmsUserSyncCommand({
-            memberCode: m.member_code,
-            name: m.name,
-            expiryFrom,
-            expiryTo,
-          })
-        )
-        lastSoap = await esslSyncMemberWithExpiry(
-          {
-            memberCode: m.member_code,
-            name: m.name,
-            expiryFrom,
-            expiryTo,
+      const todayStr = new Date().toISOString().slice(0, 10)
+      const dbActive = await prisma.member
+        .findMany({
+          where: {
+            blacklisted: false,
+            status: { in: ['active', 'expiring_soon', 'grace_period'] },
           },
-          cfg
-        )
+          include: {
+            memberships: { where: { status: 'active' }, orderBy: { expiryDate: 'desc' } },
+          },
+          take: 50,
+        })
+        .catch(() => [])
+
+      const syncTargets = dbActive
+        .filter((m) => Boolean(m.memberships[0]?.expiryDate))
+        .map((m) => ({
+          memberCode: m.memberCode,
+          name: m.name,
+          expiryFrom: m.memberships[0]?.activationDate || m.joinedDate || todayStr,
+          expiryTo: m.memberships[0]!.expiryDate!,
+        }))
+
+      let lastSoap = null
+      for (const m of syncTargets.slice(0, 15)) {
+        await queueAdmsCommandPersistent(cfg.deviceCode, buildAdmsUserSyncCommand(m))
+        if (syncTargets.indexOf(m) < 5) {
+          lastSoap = await esslSyncMemberWithExpiry(m, cfg)
+        }
       }
 
       const updatedCfg: EsslConfig = {
@@ -332,7 +373,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         action: 'SYNC_ALL_MEMBERS',
-        syncedCount: activeMembers.length,
+        syncedCount: Math.min(syncTargets.length, 15),
         lastSyncAt: updatedCfg.lastSyncAt,
         soap: lastSoap,
       })

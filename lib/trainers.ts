@@ -27,18 +27,18 @@ const COMMISSION_LEDGER_KEY = 'dna360_trainer_commission'
 const APPOINTMENTS_KEY = 'dna360_pt_appointments_v2'
 
 export const SEEDED_TRAINERS = [
-  { id: 'usr_tr_head_01', name: 'Rajesh Poojary', role: 'Head Coach & Performance Specialist', phone: '+919820041001', pt_tier: 'super_elite' },
-  { id: 'usr_tr_02', name: 'Aftab Memon', role: 'Head Coach (K11 Diploma, CPR/AED)', phone: '+919820041002', pt_tier: 'super_elite' },
-  { id: 'usr_tr_03', name: 'Hemant Shirke', role: 'Reformer Pilates & Power Yoga Lead (K11/ACSM)', phone: '+919820041003', pt_tier: 'elite' },
-  { id: 'usr_tr_04', name: 'Zeebran Shaikh', role: 'Functional & Strength Coach (PEFSA/IFSA)', phone: '+919820041004', pt_tier: 'elite' },
-  { id: 'usr_tr_05', name: 'Afzal Shah', role: 'Certified Personal Trainer & Sports Nutrition (ACSM)', phone: '+919820041005', pt_tier: 'elite' },
-  { id: 'usr_tr_06', name: 'Kunal Chavan', role: 'Sports Nutritionist & CPT (K11/ACSM)', phone: '+919820041006', pt_tier: 'elite' },
-  { id: 'usr_tr_07', name: 'Mandar Shirke', role: 'FMS & Powerlifting Expert (K11/ACSM)', phone: '+919820041007', pt_tier: 'elite' },
-  { id: 'usr_tr_08', name: 'Ankur Saravade', role: 'Fat Loss Transformation Coach (IFSA/Clean-Health)', phone: '+919820041008', pt_tier: 'premium' },
-  { id: 'usr_tr_09', name: 'Pramod Sawant', role: 'Personal Trainer & Conditioning Coach (IFSA)', phone: '+919820041009', pt_tier: 'premium' },
-  { id: 'usr_tr_10', name: 'Vaibhav Mulik', role: 'Hypertrophy & CPR Specialist (K11)', phone: '+919820041010', pt_tier: 'premium' },
-  { id: 'usr_tr_11', name: 'Aniket Jadhav', role: 'Functional & Special Population Trainer (K11)', phone: '+919820041011', pt_tier: 'premium' },
-  { id: 'usr_tr_12', name: 'Siddhesh Parab', role: 'Certified Personal Trainer (K11)', phone: '+919820041012', pt_tier: 'premium' },
+  { id: 'usr_staff_03', name: 'Rajesh Poojary', role: 'Head Coach & Performance Specialist', phone: '+919820041001', pt_tier: 'super_elite' },
+  { id: 'usr_staff_04', name: 'Aftab Memon', role: 'Head Coach (K11 Diploma, CPR/AED)', phone: '+919820041002', pt_tier: 'super_elite' },
+  { id: 'usr_staff_05', name: 'Pramod Sawant', role: 'Personal Trainer & Conditioning Coach (IFSA)', phone: '+919820041003', pt_tier: 'premium' },
+  { id: 'usr_staff_06', name: 'Jateen Gaonkar', role: 'Personal Trainer & Hypertrophy Coach', phone: '+919820041004', pt_tier: 'premium' },
+  { id: 'usr_staff_07', name: 'Aditya Sarmalkar', role: 'Personal Trainer & Strength Coach', phone: '+919820041005', pt_tier: 'premium' },
+  { id: 'usr_staff_08', name: 'Vaibhav Gawade', role: 'Hypertrophy & CPR Specialist (K11)', phone: '+919820041006', pt_tier: 'premium' },
+  { id: 'usr_staff_09', name: 'Mohd Hussain Ansari', role: 'Functional & Mobility Coach', phone: '+919820041007', pt_tier: 'premium' },
+  { id: 'usr_tr_03', name: 'Hemant Shirke', role: 'Reformer Pilates & Power Yoga Lead (K11/ACSM)', phone: '+919820041008', pt_tier: 'elite' },
+  { id: 'usr_tr_04', name: 'Zeebran Shaikh', role: 'Functional & Strength Coach (PEFSA/IFSA)', phone: '+919820041009', pt_tier: 'elite' },
+  { id: 'usr_tr_05', name: 'Afzal Shah', role: 'Certified Personal Trainer & Sports Nutrition (ACSM)', phone: '+919820041010', pt_tier: 'elite' },
+  { id: 'usr_tr_06', name: 'Kunal Chavan', role: 'Sports Nutritionist & CPT (K11/ACSM)', phone: '+919820041011', pt_tier: 'elite' },
+  { id: 'usr_tr_07', name: 'Mandar Shirke', role: 'FMS & Powerlifting Expert (K11/ACSM)', phone: '+919820041012', pt_tier: 'elite' },
 ]
 
 export const SEEDED_PT_CLIENTS: PTClient[] = [
@@ -251,17 +251,16 @@ export function saveAppointments(apps: PTAppointment[]) {
 function matchesTrainerId(recordTrainerId?: string | null, filterTrainerId?: string): boolean {
   if (!filterTrainerId || filterTrainerId === 'all') return true
   if (recordTrainerId === filterTrainerId) return true
-  const rajeshIds = ['usr_tr_head_01', 'usr_trainer_01', 'usr_staff_03']
-  if (rajeshIds.includes(filterTrainerId) && recordTrainerId && rajeshIds.includes(recordTrainerId)) {
-    return true
-  }
-  const aftabIds = ['usr_tr_02', 'usr_staff_04']
-  if (aftabIds.includes(filterTrainerId) && recordTrainerId && aftabIds.includes(recordTrainerId)) {
-    return true
-  }
-  const pramodIds = ['usr_tr_09', 'usr_staff_05']
-  if (pramodIds.includes(filterTrainerId) && recordTrainerId && pramodIds.includes(recordTrainerId)) {
-    return true
+  const trainerAliases: string[][] = [
+    ['usr_tr_head_01', 'usr_trainer_01', 'usr_staff_03'],
+    ['usr_tr_02', 'usr_staff_04'],
+    ['usr_tr_09', 'usr_staff_05'],
+    ['usr_tr_10', 'usr_staff_08'],
+  ]
+  for (const group of trainerAliases) {
+    if (group.includes(filterTrainerId) && recordTrainerId && group.includes(recordTrainerId)) {
+      return true
+    }
   }
   return false
 }
@@ -309,6 +308,7 @@ export function getTrainerClients(trainerId?: string): PTClient[] {
 }
 
 export function logPTSession(data: {
+  id?: string
   clientId: string
   clientName: string
   trainerId: string
@@ -317,8 +317,9 @@ export function logPTSession(data: {
   rating: number
   clientFeedback?: string
   durationMinutes?: number
+  skipRemoteSync?: boolean
 }): PTSessionLog {
-  const id = `ptlog_${Date.now()}`
+  const id = data.id || `ptlog_${Date.now()}`
   const config = getPendingConfig()
 
   // Commission calculation (40% default, basis PENDING)
@@ -367,16 +368,23 @@ export function logPTSession(data: {
   const comms = getStoredCommissions()
   saveCommissions([newCommission, ...comms])
 
-  // Decrement remaining sessions on member's active PT membership
+  // Decrement remaining sessions ONLY on member's active PT membership (never Pilates)
   const members = getStoredMembers()
   const member = members.find(m => m.id === data.clientId)
   if (member) {
+    let decremented = false
     const updatedMemberships = member.active_memberships.map(ms => {
-      if (ms.sessions_remaining !== null && ms.sessions_remaining > 0) {
+      const cat = String(ms.product_category || '').toLowerCase()
+      const name = String(ms.product_name || '').toLowerCase()
+      const isPilates = cat.includes('pilates') || name.includes('pilates')
+      const isPT = !isPilates && (cat.includes('pt') || cat.includes('personal') || /\bpt\b|personal/.test(name))
+      if (!decremented && isPT && ms.status === 'active' && ms.sessions_remaining !== null && ms.sessions_remaining > 0) {
+        decremented = true
         return {
           ...ms,
           sessions_consumed: (ms.sessions_consumed || 0) + 1,
           sessions_remaining: ms.sessions_remaining - 1,
+          status: ms.sessions_remaining - 1 === 0 ? ('expired' as const) : ms.status,
         }
       }
       return ms
@@ -390,7 +398,7 @@ export function logPTSession(data: {
   }
 
   // Central Supabase Database sync
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && !data.skipRemoteSync) {
     fetch('/api/pt-ledger', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -441,12 +449,15 @@ export function getClientNutrition(clientId: string): NutritionPlan | null {
   return getStoredNutritionPlans().find(p => p.clientId === clientId) || null
 }
 
-export function saveWorkoutProgram(program: Omit<WorkoutProgram, 'id'> & { id?: string }): WorkoutProgram {
+export function saveWorkoutProgram(
+  program: Omit<WorkoutProgram, 'id'> & { id?: string; skipRemoteSync?: boolean }
+): WorkoutProgram {
   const programs = getStoredWorkoutPrograms()
   const id = program.id || `wp_${Date.now()}`
   const existingIndex = programs.findIndex(p => p.id === id || p.clientId === program.clientId)
+  const { skipRemoteSync, ...restProgram } = program
   const fullProgram: WorkoutProgram = {
-    ...program,
+    ...restProgram,
     id,
   }
   if (existingIndex >= 0) {
@@ -457,17 +468,20 @@ export function saveWorkoutProgram(program: Omit<WorkoutProgram, 'id'> & { id?: 
   saveWorkoutPrograms(programs)
 
   // Sync to Supabase training programs API
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && !skipRemoteSync) {
     fetch('/api/training/programs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        action: 'BUILD_CUSTOM',
+        clientId: fullProgram.clientId,
         name: fullProgram.title,
         goal: 'MUSCLE_GAIN',
         weeks: fullProgram.weeksCount || 6,
         daysPerWeek: fullProgram.days?.length || 3,
         notes: fullProgram.notes || `Assigned to ${fullProgram.clientName}`,
-        visibility: 'ASSIGNED_ONLY',
+        visibility: 'PRIVATE',
+        days: fullProgram.days,
       }),
     }).catch(() => null)
   }

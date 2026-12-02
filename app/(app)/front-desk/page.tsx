@@ -33,6 +33,8 @@ import {
   syncFrontDeskFromRemote,
 } from '@/lib/frontdesk'
 import { getStoredAccessLogs, saveAccessLogs, syncAccessLogsFromRemote } from '@/lib/attendance'
+import { getPendingConfig } from '@/lib/settings'
+import { useRealtimeSync } from '@/hooks/useRealtimeSync'
 import type { AccessLogEntry, AccessDecision } from '@/types/attendance'
 import { formatINR } from '@/lib/gst'
 import { getInitials } from '@/lib/utils'
@@ -108,40 +110,55 @@ export default function FrontDeskPage() {
     }
   }, [])
 
-  const syncOfflineQueue = () => {
+  const syncOfflineQueue = async () => {
     const raw = localStorage.getItem(OFFLINE_CHECKIN_KEY)
     if (!raw) return
     try {
       const items = JSON.parse(raw)
       if (Array.isArray(items) && items.length > 0) {
-        toast.success(`Synchronized ${items.length} offline check-ins to server`)
+        let syncedCount = 0
+        for (const item of items) {
+          if (!item?.memberId) continue
+          const res = await fetch('/api/member/profile', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              memberId: item.memberId,
+              action: 'GATE_CHECKIN',
+            }),
+          }).catch(() => null)
+          if (res?.ok) syncedCount++
+        }
+        toast.success(`Synchronized ${syncedCount} of ${items.length} offline check-ins to Supabase`)
         localStorage.removeItem(OFFLINE_CHECKIN_KEY)
         setOfflineQueueCount(0)
       }
     } catch {}
   }
 
-  const refreshData = () => {
+  const refreshData = React.useCallback(() => {
     setLeads(getStoredLeads())
     setSales(getStoredPosSales())
     setLockers(getStoredLockers())
     setAccessLogs(getStoredAccessLogs())
-  }
+  }, [])
 
   useEffect(() => {
     refreshData()
     syncFrontDeskFromRemote().then(() => refreshData())
     syncAccessLogsFromRemote().then(() => refreshData())
-    const handleUpdate = () => refreshData()
-    window.addEventListener('dna360_frontdesk_updated', handleUpdate)
-    window.addEventListener('dna360_access_logs_updated', handleUpdate)
-    return () => {
-      window.removeEventListener('dna360_frontdesk_updated', handleUpdate)
-      window.removeEventListener('dna360_access_logs_updated', handleUpdate)
-    }
-  }, [])
+  }, [refreshData])
 
-  const executeScanLookup = (rawText: string) => {
+  useRealtimeSync({
+    tables: ['AccessLog', 'Member', 'CoachNote'],
+    onSync: () => {
+      syncAccessLogsFromRemote().then(refreshData).catch(refreshData)
+    },
+    localEvents: ['dna360_frontdesk_updated', 'dna360_access_logs_updated', 'dna360_members_updated'],
+    channelKey: 'frontdesk_terminal',
+  })
+
+  const executeScanLookup = async (rawText: string) => {
     if (!rawText.trim()) return
 
     const now = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -164,13 +181,31 @@ export default function FrontDeskPage() {
     const normalizedQuery = query.toLowerCase()
     const members = getStoredMembers()
 
-    const found = members.find(
+    let found = members.find(
       (m) =>
         m.member_code.toLowerCase() === normalizedQuery ||
         m.id.toLowerCase() === normalizedQuery ||
         m.phone.includes(normalizedQuery) ||
         m.name.toLowerCase().includes(normalizedQuery)
     )
+
+    if (!found) {
+      try {
+        const res = await fetch(`/api/members?search=${encodeURIComponent(query)}&limit=5`)
+        const data = res.ok ? await res.json() : null
+        if (Array.isArray(data?.members) && data.members.length > 0) {
+          const remoteM = data.members[0]
+          found = {
+            ...remoteM,
+            member_code: remoteM.member_code || remoteM.memberCode,
+            total_check_ins: remoteM.total_check_ins ?? remoteM.totalCheckIns ?? 0,
+            attendance_streak: remoteM.attendance_streak ?? remoteM.attendanceStreak ?? 0,
+          } as Member
+        }
+      } catch {
+        // offline fallback
+      }
+    }
 
     if (!found) {
       recordInvalidScan()
@@ -242,11 +277,12 @@ export default function FrontDeskPage() {
       })
       logCheckIn(found, 'DENIED')
     } else if (found.status === 'grace_period') {
+      const graceDays = getPendingConfig().grace_period_days || 7
       resultPayload = {
         status: 'GRACE',
         memberName: found.name,
         memberCode: found.member_code,
-        message: 'Grace Period Access · Plan expired; 5 days remaining in grace window',
+        message: `Grace Period Access · Plan expired; ${graceDays}-day grace window`,
         timestamp: now,
       }
       setLastCheckInResult({
@@ -296,7 +332,7 @@ export default function FrontDeskPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             memberId: member.id,
-            action: 'COMPLETE_WORKOUT',
+            action: 'GATE_CHECKIN',
           }),
         }).catch(() => {})
         fetch('/api/essl', {
@@ -327,7 +363,7 @@ export default function FrontDeskPage() {
       accessStatus === 'GRANTED'
         ? 'Turnstile Gate 1 Unlocked · Welcome to DNA 360 Powai'
         : accessStatus === 'GRACE'
-        ? 'Grace Period Access · Plan expired; 5 days remaining in grace window'
+        ? `Grace Period Access · Plan expired; ${getPendingConfig().grace_period_days || 7}-day grace window`
         : member.status === 'blacklisted' || member.blacklisted
         ? 'Turnstile Access Blocked · Member is Blacklisted (Misconduct / Dues)'
         : 'Membership Expired · Please renew at front desk'
@@ -373,7 +409,10 @@ export default function FrontDeskPage() {
   const occupiedLockers = lockers.filter((l) => l.status === 'occupied').length
   const rentalLockers = lockers.filter((l) => l.status === 'dedicated_rental').length
   const availableLockers = lockers.filter((l) => l.status === 'available').length
-  const totalRetailSalesMinor = sales.reduce((acc, s) => acc + s.totalMinor, 0)
+  const todayPrefix = new Date().toISOString().slice(0, 10)
+  const totalRetailSalesMinor = sales
+    .filter((s) => String(s.timestamp || '').startsWith(todayPrefix))
+    .reduce((acc, s) => acc + s.totalMinor, 0)
   const activeTrialPasses = leads.filter((l) => l.trialPassIssued && l.status === 'trial_active').length
 
   const leadColumns: DataTableColumn<WalkInLead>[] = [
@@ -797,9 +836,9 @@ export default function FrontDeskPage() {
       <MemberQrModal
         isOpen={qrModalOpen}
         onClose={() => setQrModalOpen(false)}
-        memberCode="DNA-2025-0001"
-        memberName="Aarav Mehta"
-        planName="Annual Gym Package 1"
+        memberCode={lastCheckInResult?.member?.member_code || getStoredMembers()[0]?.member_code || ''}
+        memberName={lastCheckInResult?.member?.name || getStoredMembers()[0]?.name || 'Member'}
+        planName={lastCheckInResult?.member?.active_memberships?.[0]?.product_name || 'Studio Membership'}
         onSimulateScan={(code) => executeScanLookup(code)}
       />
     </div>

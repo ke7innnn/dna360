@@ -59,7 +59,28 @@ export async function GET(req: NextRequest) {
       )
     }
 
-    const invoices = getStoredInvoices()
+    let invoices = getStoredInvoices()
+    if (process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
+      try {
+        const { prisma } = await import('@/lib/prisma')
+        const dbInvoices = await prisma.invoice.findMany({
+          orderBy: { issueDate: 'desc' },
+          take: 2000,
+        })
+        invoices = dbInvoices.map(i => ({
+          invoiceNumber: i.invoiceNumber,
+          issueDate: i.issueDate,
+          memberName: i.memberName,
+          grandTotalMinor: Number(i.grandTotalMinor || 0),
+          taxableMinor: Number(i.taxableMinor || 0),
+          cgstMinor: Number(i.cgstMinor || 0),
+          sgstMinor: Number(i.sgstMinor || 0),
+          status: i.status,
+        })) as any
+      } catch {
+        // fallback
+      }
+    }
 
     // Write mandatory audit log with actor, role, IP, row count (§5.4)
     logAuditEvent({

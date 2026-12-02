@@ -10,13 +10,28 @@ export async function POST(req: NextRequest) {
 
     const user = auth.user!
     const roleSlug = (user.role?.slug || '').toUpperCase()
-    if (roleSlug !== 'TRAINER' && roleSlug !== 'HEAD_TRAINER' && roleSlug !== 'OWNER' && roleSlug !== 'OWNER_ADMIN') {
+    if (!['TRAINER', 'GENERAL_TRAINER', 'HEAD_TRAINER', 'OWNER', 'OWNER_ADMIN'].includes(roleSlug)) {
       return NextResponse.json({ error: 'Trainer role required to assign programs.' }, { status: 403 })
     }
 
     const body = await req.json()
     if (!body.memberId || !body.programId) {
       return NextResponse.json({ error: 'memberId and programId are required.' }, { status: 400 })
+    }
+
+    const isSuperRole = ['HEAD_TRAINER', 'OWNER', 'OWNER_ADMIN'].includes(roleSlug)
+    const dbMember = await prisma.member.findUnique({
+      where: { id: body.memberId },
+      select: { assignedTrainerId: true },
+    }).catch(() => null)
+    if (!isSuperRole) {
+      const assignedElsewhere = dbMember?.assignedTrainerId && dbMember.assignedTrainerId !== user.id
+      if (assignedElsewhere) {
+        return NextResponse.json(
+          { error: 'Forbidden: Client is already assigned to another trainer.' },
+          { status: 403 }
+        )
+      }
     }
 
     const memberProgram = assignProgramToClient(user, body.memberId, body.programId, {

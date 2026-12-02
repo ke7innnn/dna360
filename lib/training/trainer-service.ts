@@ -394,43 +394,58 @@ export function getAdherenceAlerts(trainerId?: string): { memberId: string; memb
 export function getManagerPTLeadSignals(): PTLeadSignal[] {
   const members = getStoredMembers()
   const leads: PTLeadSignal[] = []
+  const cutoffMs = Date.now() - 21 * 86400000
 
-  // Sample curated lead signals from live 679 members
-  leads.push({
-    memberId: 'mem_016',
-    memberName: 'Kavita Joshi',
-    memberCode: 'DNA-2025-0016',
-    weeksActive: 8,
-    stalledExerciseName: 'Barbell Flat Bench Press',
-    stalledLiftWeightKg: 42.5,
-    stalledDurationWeeks: 4,
-    streak: 18,
-    optedIn: true,
-  })
+  for (const m of members) {
+    const activeProgram = getActiveMemberProgram(m.id)
+    if (activeProgram?.trainerId || m.assigned_trainer_id) continue
 
-  leads.push({
-    memberId: 'mem_042',
-    memberName: 'Deepak Malhotra',
-    memberCode: 'DNA-2025-0042',
-    weeksActive: 10,
-    stalledExerciseName: 'Barbell Back Squat',
-    stalledLiftWeightKg: 85.0,
-    stalledDurationWeeks: 5,
-    streak: 22,
-    optedIn: true,
-  })
+    const completed = getMemberSessions(m.id)
+      .filter((s) => s.status === 'COMPLETED' && s.completedAt)
+      .sort((a, b) => new Date(a.completedAt!).getTime() - new Date(b.completedAt!).getTime())
 
-  leads.push({
-    memberId: 'mem_088',
-    memberName: 'Ananya Nair',
-    memberCode: 'DNA-2025-0088',
-    weeksActive: 6,
-    stalledExerciseName: 'Conventional Barbell Deadlift',
-    stalledLiftWeightKg: 65.0,
-    stalledDurationWeeks: 3,
-    streak: 12,
-    optedIn: true,
-  })
+    if (completed.length < 4) continue
+    const firstDate = new Date(completed[0].completedAt!).getTime()
+    if (firstDate > cutoffMs) continue
+
+    // Find any exercise logged >= 3 times with no progression in top weight
+    const exerciseMaxBySession = new Map<string, { name: string; weights: number[]; dates: string[] }>()
+    for (const s of completed) {
+      for (const sex of s.exercises || []) {
+        if (sex.skipped || !sex.setLogs?.length) continue
+        const topW = Math.max(...sex.setLogs.map((l) => l.weightKg || 0))
+        if (topW <= 0) continue
+        const prev = exerciseMaxBySession.get(sex.exerciseId) || {
+          name: sex.exercise?.name || sex.exerciseId,
+          weights: [],
+          dates: [],
+        }
+        prev.weights.push(topW)
+        prev.dates.push(s.completedAt!.slice(0, 10))
+        exerciseMaxBySession.set(sex.exerciseId, prev)
+      }
+    }
+
+    for (const stat of Array.from(exerciseMaxBySession.values())) {
+      if (stat.weights.length >= 3) {
+        const last3 = stat.weights.slice(-3)
+        if (last3[2] <= last3[0]) {
+          leads.push({
+            memberId: m.id,
+            memberName: m.name,
+            memberCode: m.member_code,
+            weeksActive: Math.max(3, Math.floor((Date.now() - firstDate) / (7 * 86400000))),
+            stalledExerciseName: stat.name,
+            stalledLiftWeightKg: last3[2],
+            stalledDurationWeeks: 3,
+            streak: m.attendance_streak || 0,
+            optedIn: true,
+          })
+          break
+        }
+      }
+    }
+  }
 
   return leads
 }

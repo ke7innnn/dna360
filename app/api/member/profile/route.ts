@@ -13,9 +13,34 @@ function daysUntil(dateStr?: string | null): number {
   return Math.max(0, Math.round(diff / DAY_MS))
 }
 
+const PROFILE_VIEW_STAFF_ROLES = new Set([
+  'OWNER',
+  'OWNER_ADMIN',
+  'FRONT_DESK',
+  'SALES_HEAD',
+  'SALES_CONSULTANT',
+  'FITNESS_CONSULTANT',
+  'HR_HEAD',
+  'SUPERVISOR',
+  'HEAD_TRAINER',
+  'MANAGER',
+  'MARKETING_HEAD',
+])
+
+const PROFILE_EDIT_STAFF_ROLES = new Set([
+  'OWNER',
+  'OWNER_ADMIN',
+  'FRONT_DESK',
+  'SALES_HEAD',
+  'SALES_CONSULTANT',
+  'FITNESS_CONSULTANT',
+  'SUPERVISOR',
+  'HEAD_TRAINER',
+])
+
 async function resolveTargetMember(req: NextRequest, bodyMemberId?: string | null) {
   const { session } = await getServerSession(req)
-  if (!session?.user) return null
+  if (!session?.user) return { member: null, forbidden: false, user: null, isMember: false }
 
   const roleSlug = (session.user.role?.slug || '').toUpperCase()
   const isMember = session.user.type === 'MEMBER' || roleSlug === 'MEMBER'
@@ -25,7 +50,7 @@ async function resolveTargetMember(req: NextRequest, bodyMemberId?: string | nul
     ? session.user.id
     : bodyMemberId || url.searchParams.get('memberId') || session.user.id
 
-  if (!targetMemberId) return null
+  if (!targetMemberId) return { member: null, forbidden: false, user: session.user, isMember }
 
   const orConditions: any[] = isMember
     ? [
@@ -41,7 +66,7 @@ async function resolveTargetMember(req: NextRequest, bodyMemberId?: string | nul
         { name: { equals: targetMemberId, mode: 'insensitive' } },
       ]
 
-  return prisma.member.findFirst({
+  const member = await prisma.member.findFirst({
     where: {
       OR: orConditions,
     },
@@ -69,6 +94,27 @@ async function resolveTargetMember(req: NextRequest, bodyMemberId?: string | nul
       },
     },
   })
+
+  if (!member) {
+    return { member: null, forbidden: false, user: session.user, isMember }
+  }
+
+  if (!isMember) {
+    const isTrainer = roleSlug === 'TRAINER' || roleSlug === 'GENERAL_TRAINER' || roleSlug === 'MASSEUR'
+    const isAllStaff = PROFILE_VIEW_STAFF_ROLES.has(roleSlug)
+    if (isTrainer) {
+      const assigned =
+        member.assignedTrainerId === session.user.id ||
+        Boolean(session.user.assignedClientIds?.includes(member.id))
+      if (!assigned && member.id !== session.user.id) {
+        return { member: null, forbidden: true, user: session.user, isMember }
+      }
+    } else if (!isAllStaff && member.id !== session.user.id) {
+      return { member: null, forbidden: true, user: session.user, isMember }
+    }
+  }
+
+  return { member, forbidden: false, user: session.user, isMember }
 }
 
 export async function GET(req: NextRequest) {
@@ -78,7 +124,11 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const member = await resolveTargetMember(req)
+    const { member, forbidden } = await resolveTargetMember(req)
+
+    if (forbidden) {
+      return NextResponse.json({ error: 'Forbidden: Access denied for this member profile.' }, { status: 403 })
+    }
 
     if (!member) {
       return NextResponse.json(
@@ -87,19 +137,34 @@ export async function GET(req: NextRequest) {
       )
     }
 
-    // Fetch latest body metrics from Supabase
-    const recentMetrics = await prisma.bodyMetric.findMany({
-      where: { memberId: member.id },
-      orderBy: { recordedAt: 'desc' },
-      take: 10,
-    })
+    // Fetch latest body metrics, active program, freeze requests, and workout logs in parallel
+    const [recentMetrics, activeProgram, freezeNotes, recentWorkouts] = await Promise.all([
+      prisma.bodyMetric.findMany({
+        where: { memberId: member.id },
+        orderBy: { recordedAt: 'desc' },
+        take: 15,
+      }).catch(() => []),
+      prisma.memberProgram.findFirst({
+        where: { memberId: member.id, status: 'ACTIVE' },
+        orderBy: { startDate: 'desc' },
+      }).catch(() => null),
+      prisma.coachNote.findMany({
+        where: { authorId: 'FREEZE_REQUEST', memberId: member.id },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+      }).catch(() => []),
+      prisma.workoutSession.findMany({
+        where: { memberId: member.id },
+        include: {
+          exercises: {
+            include: { setLogs: true, exercise: true },
+          },
+        },
+        orderBy: { scheduledDate: 'desc' },
+        take: 10,
+      }).catch(() => []),
+    ])
     const latestMetric = recentMetrics[0] || null
-
-    // Fetch active MemberProgram if any
-    const activeProgram = await prisma.memberProgram.findFirst({
-      where: { memberId: member.id, status: 'ACTIVE' },
-      orderBy: { startDate: 'desc' },
-    }).catch(() => null)
 
     const activeGymMs = member.memberships.find(
       (m) => m.status === 'active' && m.category === 'gym_membership'
@@ -109,12 +174,24 @@ export async function GET(req: NextRequest) {
     const ptMs = member.memberships.find(
       (m) =>
         m.status === 'active' &&
+        m.category !== 'reformer_pilates' &&
         (m.category === 'personal_training' ||
-          (m.sessionsTotal !== null && m.sessionsTotal !== undefined && m.category !== 'reformer_pilates') ||
+          m.category === 'pt' ||
+          (m.sessionsTotal !== null && m.sessionsTotal !== undefined) ||
           /\bpt\b|personal/i.test(m.productName || ''))
     )
 
     const expiry = primaryMs?.expiryDate || null
+
+    const freezeRequests = freezeNotes
+      .map((n) => {
+        try {
+          return JSON.parse(n.body)
+        } catch {
+          return null
+        }
+      })
+      .filter(Boolean)
 
     const profile = {
       memberId: member.id,
@@ -122,7 +199,14 @@ export async function GET(req: NextRequest) {
       memberCode: member.memberCode,
       phone: member.phone,
       email: member.email || '',
-      status: member.status,
+      gender: member.gender,
+      dob: member.dob,
+      joinedDate: member.joinedDate,
+      status: member.blacklisted ? 'blacklisted' : member.status,
+      blacklisted: Boolean(member.blacklisted),
+      blacklistReason: member.blacklistReason || null,
+      referralCode: member.referralCode || member.memberCode,
+      lifetimeValue: Number(member.lifetimeValue || 0),
       planName: primaryMs?.productName || 'No active plan',
       planTier: primaryMs?.productName || 'No active plan',
       branchName: 'DNA 360 Powai',
@@ -132,10 +216,13 @@ export async function GET(req: NextRequest) {
         .filter((ms) => ms.status === 'active')
         .map((ms) => ({
           id: ms.id,
+          productId: ms.productId,
           productName: ms.productName,
           category: ms.category,
+          activationDate: ms.activationDate || ms.enrolmentDate,
           expiryDate: ms.expiryDate,
           daysRemaining: daysUntil(ms.expiryDate),
+          amountPaid: Number(ms.amountPaid || 0),
           sessionsRemaining: ms.sessionsRemaining,
           sessionsTotal: ms.sessionsTotal,
         })),
@@ -149,6 +236,17 @@ export async function GET(req: NextRequest) {
       specialInclusions: member.specialInclusions || null,
       adjustmentCreditsRemaining: member.adjustmentCreditsRemaining ?? 0,
       activeProgram: activeProgram || null,
+      freezeRequests,
+      recentWorkouts: recentWorkouts.map((w) => ({
+        id: w.id,
+        title: w.title,
+        status: w.status,
+        scheduledDate: w.scheduledDate?.toISOString() || null,
+        completedAt: w.completedAt?.toISOString() || null,
+        perceivedEffort: w.perceivedEffort,
+        memberFeedback: w.memberFeedback,
+        exerciseCount: w.exercises?.length || 0,
+      })),
       recentBookings: (member.bookings || []).map((b) => ({
         id: b.id,
         sessionId: b.sessionId,
@@ -200,25 +298,50 @@ export async function PATCH(req: NextRequest) {
     }
 
     const body = await req.json()
-    const member = await resolveTargetMember(req, body.memberId)
+    const { member, forbidden, isMember } = await resolveTargetMember(req, body.memberId)
+
+    if (forbidden) {
+      return NextResponse.json({ error: 'Forbidden: Access denied to modify this member.' }, { status: 403 })
+    }
 
     if (!member) {
       return NextResponse.json({ error: 'Member not found in database' }, { status: 404 })
     }
 
     const action = body.action || 'UPDATE_PROFILE'
+    const roleSlug = (session.user.role?.slug || '').toUpperCase()
+    const todayLocal = toLocalDateStr()
+    const lastVisitLocal = member.lastVisitAt ? toLocalDateStr(member.lastVisitAt) : null
 
-    // 1. Complete workout session -> increment streak & totalCheckIns + record WorkoutSession
-    if (action === 'COMPLETE_WORKOUT') {
-      const newStreak = (member.attendanceStreak || 0) + 1
-      const newVisits = (member.totalCheckIns || 0) + 1
+    // 0. Gate Check-In -> increment visits + daily deduplicated streak WITHOUT fabricating a WorkoutSession
+    if (action === 'GATE_CHECKIN') {
       const now = new Date()
-
+      const shouldIncrementStreak = lastVisitLocal !== todayLocal
       const updatedMember = await prisma.member.update({
         where: { id: member.id },
         data: {
-          attendanceStreak: newStreak,
-          totalCheckIns: newVisits,
+          totalCheckIns: { increment: 1 },
+          ...(shouldIncrementStreak ? { attendanceStreak: { increment: 1 } } : {}),
+          lastVisitAt: now,
+        },
+      })
+      return NextResponse.json({
+        success: true,
+        attendanceStreak: updatedMember.attendanceStreak,
+        totalVisits: updatedMember.totalCheckIns,
+        lastVisitAt: updatedMember.lastVisitAt?.toISOString(),
+      })
+    }
+
+    // 1. Complete workout session -> deduplicated daily streak + record WorkoutSession (no fake workout from gate)
+    if (action === 'COMPLETE_WORKOUT') {
+      const now = new Date()
+      const shouldIncrementStreak = lastVisitLocal !== todayLocal
+      const updatedMember = await prisma.member.update({
+        where: { id: member.id },
+        data: {
+          ...(shouldIncrementStreak ? { attendanceStreak: { increment: 1 } } : {}),
+          totalCheckIns: { increment: 1 },
           lastVisitAt: now,
         },
       })
@@ -228,13 +351,16 @@ export async function PATCH(req: NextRequest) {
         workoutSession = await prisma.workoutSession.create({
           data: {
             memberId: member.id,
-            title: body.title || 'Push & Core Hypertrophy',
+            memberProgramId: body.memberProgramId || null,
+            title: body.title || 'Freestyle Workout',
             scheduledDate: now,
-            startedAt: body.startedAt ? new Date(body.startedAt) : new Date(now.getTime() - (body.durationSeconds || 2700) * 1000),
+            startedAt: body.startedAt
+              ? new Date(body.startedAt)
+              : new Date(now.getTime() - (Number(body.durationSeconds) || 1800) * 1000),
             completedAt: now,
             status: 'COMPLETED',
             memberFeedback: body.feedback || `Volume: ${body.totalVolumeKg || 0} kg`,
-            perceivedEffort: body.rpe || 8,
+            perceivedEffort: Number(body.rpe) || 8,
           },
         })
       } catch (e) {
@@ -250,35 +376,116 @@ export async function PATCH(req: NextRequest) {
       })
     }
 
-    // 2. Submit Freeze Request -> extend active membership expiry & record note
-    if (action === 'FREEZE_REQUEST') {
-      const daysCount = Number(body.daysCount) || 14
-      const activeMs = member.memberships.find((m) => m.status === 'active')
-      let newExpiry: string | null = activeMs?.expiryDate || null
+    // 2. Freeze Request: Member submits PENDING request for admin review; Staff executes atomic freeze approval
+    if (action === 'FREEZE_REQUEST' || action === 'APPROVE_FREEZE') {
+      const rawDays = Number(body.daysCount)
+      const daysCount = Number.isFinite(rawDays) ? Math.round(rawDays) : 14
 
-      if (activeMs && activeMs.expiryDate) {
-        const currentExp = parseLocalDate(activeMs.expiryDate)
-        currentExp.setDate(currentExp.getDate() + daysCount)
-        newExpiry = toLocalDateStr(currentExp)
+      if (daysCount < 1 || daysCount > 60) {
+        return NextResponse.json(
+          { error: 'Freeze duration must be between 1 and 60 days.' },
+          { status: 400 }
+        )
+      }
 
-        await prisma.membership.update({
-          where: { id: activeMs.id },
-          data: { expiryDate: newExpiry },
+      if (isMember) {
+        const existingPending = await prisma.coachNote.findMany({
+          where: { authorId: 'FREEZE_REQUEST', memberId: member.id },
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+        })
+        const hasPending = existingPending.some((n) => {
+          try {
+            return JSON.parse(n.body)?.status === 'pending'
+          } catch {
+            return false
+          }
+        })
+        if (hasPending) {
+          return NextResponse.json(
+            { error: 'You already have a pending freeze request awaiting front-desk review.' },
+            { status: 409 }
+          )
+        }
+
+        const reqRecord = {
+          id: `fr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          memberId: member.id,
+          memberName: member.name,
+          status: 'pending',
+          daysCount,
+          startDate: body.startDate || toLocalDateStr(),
+          endDate: body.endDate || '',
+          reason: String(body.reason || 'Personal / Travel').slice(0, 240),
+          requestedAt: new Date().toISOString(),
+        }
+
+        await prisma.coachNote.create({
+          data: {
+            id: reqRecord.id,
+            authorId: 'FREEZE_REQUEST',
+            memberId: member.id,
+            body: JSON.stringify(reqRecord),
+          },
+        })
+
+        return NextResponse.json({
+          success: true,
+          status: 'pending',
+          request: reqRecord,
+          message: 'Freeze request submitted for front-desk approval.',
         })
       }
 
-      const freezeSummary = `Freeze requested (${daysCount}d: ${body.startDate || ''} to ${body.endDate || ''}) - ${body.reason || 'Personal'}`
-      await prisma.member.update({
-        where: { id: member.id },
-        data: {
-          specialInclusions: member.specialInclusions
-            ? `${member.specialInclusions} | ${freezeSummary}`
-            : freezeSummary,
-        },
+      // Staff-approved freeze (single extension inside transaction)
+      if (!PROFILE_EDIT_STAFF_ROLES.has(roleSlug)) {
+        return NextResponse.json({ error: 'Forbidden: Staff permission required to approve freezes.' }, { status: 403 })
+      }
+
+      const activeMs = member.memberships.find((m) => m.status === 'active')
+      let newExpiry: string | null = activeMs?.expiryDate || null
+
+      await prisma.$transaction(async (tx) => {
+        if (activeMs && activeMs.expiryDate) {
+          const currentExp = parseLocalDate(activeMs.expiryDate)
+          currentExp.setDate(currentExp.getDate() + daysCount)
+          newExpiry = toLocalDateStr(currentExp)
+
+          await tx.membership.update({
+            where: { id: activeMs.id },
+            data: { expiryDate: newExpiry },
+          })
+        }
+
+        const freezeSummary = `Frozen (${daysCount}d: ${body.startDate || ''} to ${body.endDate || ''}) - ${body.reason || 'Approved by staff'}`
+        await tx.member.update({
+          where: { id: member.id },
+          data: {
+            status: 'frozen',
+            specialInclusions: member.specialInclusions
+              ? `${member.specialInclusions} | ${freezeSummary}`
+              : freezeSummary,
+          },
+        })
+
+        if (body.requestId) {
+          const note = await tx.coachNote.findUnique({ where: { id: body.requestId } })
+          if (note) {
+            const parsed = JSON.parse(note.body || '{}')
+            parsed.status = 'approved'
+            parsed.approvedBy = session.user.name
+            parsed.approvedAt = new Date().toISOString()
+            await tx.coachNote.update({
+              where: { id: body.requestId },
+              data: { body: JSON.stringify(parsed) },
+            })
+          }
+        }
       })
 
       return NextResponse.json({
         success: true,
+        status: 'approved',
         newExpiryDate: newExpiry,
         daysExtended: daysCount,
       })
@@ -294,15 +501,42 @@ export async function PATCH(req: NextRequest) {
           bodyFatPct: body.bodyFatPct !== undefined && body.bodyFatPct !== null ? Number(body.bodyFatPct) : null,
           measurements: body.measurements || (body.muscleMassKg ? { muscleMassKg: Number(body.muscleMassKg) } : {}),
           photoKeys: body.photoKeys || [],
-          recordedById: body.recordedById || member.id,
+          recordedById: session.user.id,
         },
       })
 
       return NextResponse.json({ success: true, metric })
     }
 
-    // 4. Generic profile update (from updateMember in lib/members.ts or onboarding/admin actions)
+    // 4. Generic profile update — block members from modifying privileged fields
     const updateData: any = {}
+    if (isMember) {
+      if (typeof body.mood === 'string' && body.mood.trim()) {
+        const cleanMood = body.mood.trim().slice(0, 40)
+        await prisma.coachNote.create({
+          data: {
+            authorId: 'MEMBER_MOOD',
+            memberId: member.id,
+            body: JSON.stringify({ mood: cleanMood, recordedAt: new Date().toISOString() }),
+          },
+        }).catch(() => {})
+      }
+      if (body.coachingMode === 'SELF_COACHED' || body.coachingMode === 'TRAINER_LED') {
+        await prisma.coachNote.create({
+          data: {
+            authorId: 'COACHING_PREF',
+            memberId: member.id,
+            body: JSON.stringify({ coachingMode: body.coachingMode, updatedAt: new Date().toISOString() }),
+          },
+        }).catch(() => {})
+      }
+      return NextResponse.json({ success: true, memberId: member.id })
+    }
+
+    if (!PROFILE_EDIT_STAFF_ROLES.has(roleSlug) && roleSlug !== 'TRAINER' && roleSlug !== 'GENERAL_TRAINER') {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+
     if (typeof body.attendanceStreak === 'number') updateData.attendanceStreak = body.attendanceStreak
     if (typeof body.attendance_streak === 'number') updateData.attendanceStreak = body.attendance_streak
     if (typeof body.totalCheckIns === 'number') updateData.totalCheckIns = body.totalCheckIns

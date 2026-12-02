@@ -18,6 +18,7 @@ import BookClassModal from '@/components/app/classes/BookClassModal'
 import { getSessions, getStoredStudios } from '@/lib/classes'
 import type { ClassSession, StudioRoom } from '@/types/class'
 import { useAuth } from '@/context/AuthContext'
+import { useRealtimeSync } from '@/hooks/useRealtimeSync'
 import { cn, getInitials } from '@/lib/utils'
 
 export default function ClassesPage() {
@@ -39,7 +40,7 @@ export default function ClassesPage() {
   const [bookModalOpen, setBookModalOpen] = useState(false)
   const [bookModalSession, setBookModalSession] = useState<ClassSession | null>(null)
 
-  const refreshClasses = async () => {
+  const refreshClasses = React.useCallback(async () => {
     // 1. Instant local render
     const list = getSessions({
       category: categoryFilter !== 'all' ? categoryFilter : undefined,
@@ -54,8 +55,7 @@ export default function ClassesPage() {
         const res = await fetch('/api/classes')
         if (res.ok) {
           const data = await res.json()
-          if (data.sessions && Array.isArray(data.sessions) && data.sessions.length > 0) {
-            // Silently persist authoritative Supabase state to eliminate zombie cancelled bookings on next render
+          if (data.sessions && Array.isArray(data.sessions)) {
             try {
               localStorage.setItem('dna360_class_sessions_v2', JSON.stringify(data.sessions))
             } catch {}
@@ -70,14 +70,18 @@ export default function ClassesPage() {
         console.warn('Classes DB sync notice:', err)
       }
     }
-  }
+  }, [categoryFilter])
 
   useEffect(() => {
     refreshClasses()
-    const handleUpdate = () => refreshClasses()
-    window.addEventListener('dna360_classes_updated', handleUpdate)
-    return () => window.removeEventListener('dna360_classes_updated', handleUpdate)
-  }, [categoryFilter])
+  }, [refreshClasses])
+
+  useRealtimeSync({
+    tables: ['ClassSession', 'ClassBooking'],
+    onSync: refreshClasses,
+    localEvents: ['dna360_classes_updated'],
+    channelKey: 'studio_classes',
+  })
 
   // Dynamically compute current week days (Mon-Sun) with live dates
   const weekDays = useMemo(() => {
@@ -156,7 +160,8 @@ export default function ClassesPage() {
   const totalWeeklySlots = sessions.length
   const totalBooked = sessions.reduce((sum, s) => sum + (s.bookedCount || s.bookings?.length || 0), 0)
   const totalCapacity = sessions.reduce((sum, s) => sum + (s.capacity || 10), 0)
-  const avgOccupancy = totalCapacity > 0 ? Math.round((totalBooked / totalCapacity) * 100) : 85
+  const avgOccupancy = totalCapacity > 0 ? Math.round((totalBooked / totalCapacity) * 100) : 0
+  const activeStudioCount = new Set(sessions.map((s) => s.studioName).filter(Boolean)).size || studios.length
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto select-none">
@@ -222,7 +227,7 @@ export default function ClassesPage() {
           </span>
           <div className="flex items-baseline gap-2 mt-1">
             <span className="font-display text-2xl sm:text-3xl font-semibold text-[var(--ink)] tabular-nums">
-              4
+              {activeStudioCount}
             </span>
             <span className="font-ui text-xs text-[var(--muted)]">Dedicated Zones</span>
           </div>
@@ -763,6 +768,7 @@ export default function ClassesPage() {
         open={bookModalOpen}
         onOpenChange={setBookModalOpen}
         session={bookModalSession}
+        sessions={sessions}
         onBooked={refreshClasses}
       />
     </div>

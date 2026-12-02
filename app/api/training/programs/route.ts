@@ -103,22 +103,57 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'BUILD_CUSTOM') {
+      const user = auth.user!
+      const roleSlug = (user.role?.slug || '').toUpperCase()
+      const isTrainerOrAdmin = ['TRAINER', 'GENERAL_TRAINER', 'HEAD_TRAINER', 'OWNER', 'OWNER_ADMIN'].includes(roleSlug)
+      const targetClientId =
+        isTrainerOrAdmin && typeof body.clientId === 'string' && body.clientId.trim()
+          ? body.clientId.trim()
+          : null
+
       const progId = generateCuid('prog_custom')
+      const normalizedDays = Array.isArray(body.days)
+        ? body.days.map((d: any, dIdx: number) => ({
+            id: d.id || generateCuid('pday'),
+            programId: progId,
+            dayNumber: d.dayNumber ?? dIdx + 1,
+            name: d.name || d.dayName || `Day ${dIdx + 1}`,
+            dayOrder: dIdx + 1,
+            exercises: Array.isArray(d.exercises)
+              ? d.exercises.map((ex: any, eIdx: number) => ({
+                  id: ex.id || generateCuid('pex'),
+                  programDayId: d.id || `day_${dIdx + 1}`,
+                  exerciseId: ex.exerciseId || 'ex_bench',
+                  exerciseName: ex.exerciseName || ex.name || 'Exercise',
+                  sortOrder: eIdx + 1,
+                  targetSets: Number(ex.targetSets ?? ex.sets) || 3,
+                  repRange: String(ex.repRange ?? ex.reps ?? '10'),
+                  targetRpe: Number(ex.targetRpe ?? ex.rpe) || 8,
+                  targetWeightKg: ex.weightKg != null ? Number(ex.weightKg) : undefined,
+                  restSeconds: Number(ex.restSeconds) || 90,
+                  progressionRule: ex.progressionRule || 'DOUBLE_PROGRESSION',
+                  notes: ex.notes || null,
+                }))
+              : [],
+          }))
+        : []
+
       const newProgram: Program = {
         id: progId,
         name: body.name || 'My Custom Program',
         goal: body.goal || 'GENERAL',
-        weeks: body.weeks || 4,
-        daysPerWeek: body.daysPerWeek || 3,
+        weeks: Number(body.weeks) || 4,
+        daysPerWeek: Number(body.daysPerWeek) || Math.max(1, normalizedDays.length) || 3,
         notes: body.notes || null,
-        ownerType: 'MEMBER',
-        ownerId: auth.user!.id,
-        visibility: 'PRIVATE',
+        ownerType: targetClientId ? 'TRAINER' : 'MEMBER',
+        ownerId: user.id,
+        visibility: body.visibility || 'PRIVATE',
         clonedFromId: null,
-        days: body.days || [],
+        days: normalizedDays,
       }
       saveProgram(newProgram)
 
+      let assignedMemberProgram: any = null
       try {
         await prisma.program.create({
           data: {
@@ -128,16 +163,48 @@ export async function POST(req: NextRequest) {
             weeks: newProgram.weeks,
             daysPerWeek: newProgram.daysPerWeek,
             notes: newProgram.notes,
-            ownerType: 'MEMBER',
-            ownerId: auth.user!.id,
-            visibility: 'PRIVATE',
+            ownerType: newProgram.ownerType as any,
+            ownerId: user.id,
+            visibility: (newProgram.visibility as any) || 'PRIVATE',
           },
         })
+
+        if (targetClientId) {
+          await prisma.memberProgram.updateMany({
+            where: { memberId: targetClientId, status: 'ACTIVE' },
+            data: { status: 'ARCHIVED' },
+          })
+          const mpId = generateCuid('mprog_trainer')
+          assignedMemberProgram = await prisma.memberProgram.create({
+            data: {
+              id: mpId,
+              memberId: targetClientId,
+              trainerId: user.id,
+              coachingMode: 'TRAINER_LED',
+              sourceProgramId: newProgram.id,
+              currentVersion: 1,
+              snapshot: newProgram as any,
+              adaptationPolicy: (body.adaptationPolicy as any) || 'FLEXIBLE',
+              scheduleMode: 'FLEXIBLE',
+              scheduleDays: [1, 3, 5],
+              sessionsPerWeek: newProgram.daysPerWeek,
+              startDate: new Date(),
+              status: 'ACTIVE',
+            },
+          })
+          await prisma.member.update({
+            where: { id: targetClientId },
+            data: {
+              assignedTrainerId: user.id,
+              assignedTrainerName: user.name,
+            },
+          }).catch(() => null)
+        }
       } catch (dbErr) {
         console.warn('Supabase Program insert notice:', dbErr)
       }
 
-      return NextResponse.json({ program: newProgram }, { status: 201 })
+      return NextResponse.json({ program: newProgram, memberProgram: assignedMemberProgram }, { status: 201 })
     }
 
     return NextResponse.json({ error: 'Invalid action' }, { status: 400 })

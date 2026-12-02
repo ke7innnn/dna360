@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { validateTrainingSession, canAccessMemberTraining } from '@/lib/training/auth-guard'
-import { getSessionById } from '@/lib/training/db'
+import { getSessionById, generateCuid } from '@/lib/training/db'
 import { logSet } from '@/lib/training/session-service'
+import { prisma } from '@/lib/prisma'
 
 export async function POST(
   req: NextRequest,
@@ -11,10 +12,14 @@ export async function POST(
     const auth = await validateTrainingSession(req)
     if (!auth.ok) return auth.response!
 
-    const session = getSessionById(params.id)
-    if (!session) return NextResponse.json({ error: 'Session not found' }, { status: 404 })
+    const memSession = getSessionById(params.id)
+    const dbSession = !memSession
+      ? await prisma.workoutSession.findUnique({ where: { id: params.id }, select: { memberId: true } }).catch(() => null)
+      : null
+    const memberId = memSession?.memberId || dbSession?.memberId
+    if (!memberId) return NextResponse.json({ error: 'Session not found' }, { status: 404 })
 
-    const access = canAccessMemberTraining(auth.user!, session.memberId)
+    const access = canAccessMemberTraining(auth.user!, memberId)
     if (!access.allowed) return NextResponse.json({ error: access.reason || 'Forbidden' }, { status: 403 })
 
     const body = await req.json()
@@ -38,20 +43,66 @@ export async function POST(
       )
     }
 
-    const setLog = logSet(params.id, sessionExerciseId, {
-      clientLogId,
-      setIndex,
-      weightKg,
-      reps,
-      durationSeconds,
-      distanceMetres,
-      rpe,
-      isWarmup,
-      completedAt,
-    })
+    const setLog = memSession
+      ? logSet(params.id, sessionExerciseId, {
+          clientLogId,
+          setIndex,
+          weightKg,
+          reps,
+          durationSeconds,
+          distanceMetres,
+          rpe,
+          isWarmup,
+          completedAt,
+        })
+      : {
+          id: generateCuid('set'),
+          sessionExerciseId,
+          setIndex: Number(setIndex),
+          reps: reps ?? null,
+          weightKg: weightKg ?? null,
+          durationSeconds: durationSeconds ?? null,
+          distanceMetres: distanceMetres ?? null,
+          rpe: rpe ?? null,
+          isWarmup: Boolean(isWarmup),
+          completedAt: completedAt || new Date().toISOString(),
+          clientLogId,
+        }
 
     if (!setLog) {
       return NextResponse.json({ error: 'Failed to record set log' }, { status: 500 })
+    }
+
+    if (process.env.NODE_ENV !== 'test') {
+      try {
+        await prisma.setLog.upsert({
+          where: { clientLogId },
+          update: {
+            setIndex: Number(setIndex),
+            reps: reps !== undefined && reps !== null ? Number(reps) : null,
+            weightKg: weightKg !== undefined && weightKg !== null ? Number(weightKg) : null,
+            durationSeconds: durationSeconds !== undefined && durationSeconds !== null ? Number(durationSeconds) : null,
+            distanceMetres: distanceMetres !== undefined && distanceMetres !== null ? Number(distanceMetres) : null,
+            rpe: rpe !== undefined && rpe !== null ? Number(rpe) : null,
+            isWarmup: Boolean(isWarmup),
+          },
+          create: {
+            id: setLog.id,
+            sessionExerciseId,
+            setIndex: Number(setIndex),
+            reps: reps !== undefined && reps !== null ? Number(reps) : null,
+            weightKg: weightKg !== undefined && weightKg !== null ? Number(weightKg) : null,
+            durationSeconds: durationSeconds !== undefined && durationSeconds !== null ? Number(durationSeconds) : null,
+            distanceMetres: distanceMetres !== undefined && distanceMetres !== null ? Number(distanceMetres) : null,
+            rpe: rpe !== undefined && rpe !== null ? Number(rpe) : null,
+            isWarmup: Boolean(isWarmup),
+            completedAt: completedAt ? new Date(completedAt) : new Date(),
+            clientLogId,
+          },
+        })
+      } catch (dbErr) {
+        console.warn('Supabase SetLog upsert notice:', dbErr)
+      }
     }
 
     return NextResponse.json({ setLog }, { status: 201 })

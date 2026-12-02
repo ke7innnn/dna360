@@ -181,7 +181,7 @@ export interface GymPlan {
   id: string
   name: string
   slug: string
-  type: 'annual' | 'semi_annual' | 'quarterly' | 'monthly' | 'pt_pack' | 'day_pass' | 'trial'
+  type: 'annual' | 'semi_annual' | 'quarterly' | 'monthly' | 'pt_pack' | 'pilates' | 'day_pass' | 'trial'
   durationMonths: number
   durationDays?: number
   /** GST-inclusive price in paise */

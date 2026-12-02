@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useEffect } from 'react'
 import {
   FileText,
   Download,
@@ -21,6 +21,8 @@ import { Input } from '@/components/app/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/app/ui/select'
 import { getStoredInvoices } from '@/lib/billing'
 import { getStoredMembers } from '@/lib/members'
+import { SEEDED_TRAINERS } from '@/lib/trainers'
+import { getPendingConfig } from '@/lib/settings'
 import { formatINR } from '@/lib/gst'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/app/ui/toast'
@@ -40,59 +42,6 @@ interface TrainerStat {
   commissionPct: number
 }
 
-const TRAINER_REPORTS_DATA: TrainerStat[] = [
-  {
-    trainerId: 'tr_01',
-    trainerName: 'Rohan Sawant',
-    specialization: 'Senior Strength & Hypertrophy',
-    activeClientsCount: 18,
-    sessionsDelivered: 142,
-    ptCollectionMinor: 38400000, // ₹3,84,000
-    topPackage: 'Elite Personal Training (36 Sessions)',
-    commissionPct: 20,
-  },
-  {
-    trainerId: 'tr_02',
-    trainerName: 'Pooja Deshmukh',
-    specialization: 'Reformer Pilates Master Instructor',
-    activeClientsCount: 22,
-    sessionsDelivered: 168,
-    ptCollectionMinor: 44637000, // ₹4,46,370
-    topPackage: 'Reformer Pilates — 36 Sessions',
-    commissionPct: 22,
-  },
-  {
-    trainerId: 'tr_03',
-    trainerName: 'Nikhil Kadam',
-    specialization: 'CrossFit & Functional Movement',
-    activeClientsCount: 14,
-    sessionsDelivered: 118,
-    ptCollectionMinor: 27500000, // ₹2,75,000
-    topPackage: 'Functional 1-on-1 (24 Sessions)',
-    commissionPct: 18,
-  },
-  {
-    trainerId: 'tr_04',
-    trainerName: 'Kunal Shinde',
-    specialization: 'Body Composition & Fat Loss',
-    activeClientsCount: 16,
-    sessionsDelivered: 130,
-    ptCollectionMinor: 31200000, // ₹3,12,000
-    topPackage: 'Premium PT (24 Sessions)',
-    commissionPct: 18,
-  },
-  {
-    trainerId: 'tr_05',
-    trainerName: 'Tanvi Joshi',
-    specialization: 'Mat Pilates & Mobility Therapy',
-    activeClientsCount: 12,
-    sessionsDelivered: 96,
-    ptCollectionMinor: 21800000, // ₹2,18,000
-    topPackage: 'Pilates Semi-Private Pack',
-    commissionPct: 18,
-  },
-]
-
 export default function ReportsCenter({
   className,
   defaultTab = 'collection',
@@ -105,8 +54,54 @@ export default function ReportsCenter({
   const [dateFilter, setDateFilter] = useState('all') // 'all', 'today', 'this_month'
   const [renewalFilter, setRenewalFilter] = useState('all') // 'all', 'new', 'renewal'
 
+  const [ptLogs, setPtLogs] = useState<any[]>([])
   const invoices = getStoredInvoices()
   const members = getStoredMembers()
+  const cfg = getPendingConfig()
+
+  useEffect(() => {
+    fetch('/api/pt-ledger')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.logs)) setPtLogs(data.logs)
+      })
+      .catch(() => null)
+  }, [])
+
+  const trainerStats: TrainerStat[] = useMemo(() => {
+    return SEEDED_TRAINERS.map((tr) => {
+      const assignedMembers = members.filter(
+        (m) =>
+          m.assigned_trainer_id === tr.id ||
+          (m.assigned_trainer_name && m.assigned_trainer_name.toLowerCase() === tr.name.toLowerCase())
+      )
+      const coachLogs = ptLogs.filter(
+        (l) =>
+          l.trainerId === tr.id ||
+          (l.trainerName && l.trainerName.toLowerCase() === tr.name.toLowerCase())
+      )
+      const ptRevenue = assignedMembers.reduce((sum, m) => {
+        const ptMs = m.active_memberships?.find((ms) =>
+          ms.product_category?.includes('pt') || /pt|personal/i.test(ms.product_name || '')
+        )
+        return sum + (ptMs?.amount_paid || 0)
+      }, 0)
+      const topPkg =
+        assignedMembers
+          .map((m) => m.active_memberships?.[0]?.product_name)
+          .filter(Boolean)[0] || 'Personal Training'
+      return {
+        trainerId: tr.id,
+        trainerName: tr.name,
+        specialization: tr.role,
+        activeClientsCount: assignedMembers.length,
+        sessionsDelivered: coachLogs.length,
+        ptCollectionMinor: ptRevenue,
+        topPackage: topPkg,
+        commissionPct: cfg.pt_commission_pct || 0,
+      }
+    }).filter((s) => s.activeClientsCount > 0 || s.sessionsDelivered > 0)
+  }, [members, ptLogs, cfg.pt_commission_pct])
 
   // ─── 1. Collection Report Data ───
   const collectionRows = useMemo(() => {
@@ -123,7 +118,7 @@ export default function ReportsCenter({
 
       const member = members.find((m) => m.id === inv.memberId)
       const activation = inv.activationDate || inv.issueDate
-      const expiry = inv.expiryDate || '2027-09-28'
+      const expiry = inv.expiryDate || '—'
 
       return {
         id: inv.id,
@@ -257,7 +252,7 @@ export default function ReportsCenter({
       'Top Package',
       'Commission Split (%)',
     ]
-    const rows = TRAINER_REPORTS_DATA.map((t) => [
+    const rows = trainerStats.map((t) => [
       `"${t.trainerName}"`,
       `"${t.specialization}"`,
       `"${t.activeClientsCount}"`,
@@ -469,11 +464,11 @@ export default function ReportsCenter({
       {activeTab === 'trainer' && (
         <div className="space-y-3">
           <div className="flex items-center justify-between text-xs text-[var(--ink-3)] font-data">
-            <span>5 ACCREDITED PERSONAL TRAINERS</span>
+            <span>{trainerStats.length} ACTIVE COACHES WITH ASSIGNED CLIENTS / LOGS</span>
             <span>
               TOTAL PT REVENUE:{' '}
               <b className="text-white font-bold">
-                {formatINR(TRAINER_REPORTS_DATA.reduce((acc, t) => acc + t.ptCollectionMinor, 0))}
+                {formatINR(trainerStats.reduce((acc, t) => acc + t.ptCollectionMinor, 0))}
               </b>
             </span>
           </div>
@@ -492,7 +487,14 @@ export default function ReportsCenter({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--line)] font-ui">
-                {TRAINER_REPORTS_DATA.map((t) => (
+                {trainerStats.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="p-8 text-center text-[var(--ink-3)]">
+                      No trainer PT assignments or completed sessions logged yet.
+                    </td>
+                  </tr>
+                ) : (
+                  trainerStats.map((t) => (
                   <tr key={t.trainerId} className="hover:bg-white/[0.02] transition-colors">
                     <td className="p-3 font-semibold text-white flex items-center gap-2">
                       <div className="w-6 h-6 rounded-full bg-blue-500/20 text-[#38BDF8] flex items-center justify-center text-[10px] font-bold">
@@ -513,7 +515,8 @@ export default function ReportsCenter({
                       {formatINR(t.ptCollectionMinor)}
                     </td>
                   </tr>
-                ))}
+                ))
+                )}
               </tbody>
             </table>
           </div>

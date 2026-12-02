@@ -12,28 +12,74 @@ import { DataTable, type DataTableColumn } from '@/components/app/ui/data-table'
 import { Button } from '@/components/app/ui/button'
 import { StatusPill } from '@/components/app/ui/badge'
 import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from '@/components/app/ui/select'
+import { useAuth } from '@/context/AuthContext'
+import { useRealtimeSync } from '@/hooks/useRealtimeSync'
+import { getPendingConfig } from '@/lib/settings'
 import { SEEDED_TRAINERS, getCommissionLedger } from '@/lib/trainers'
-import { formatINR, formatDateTime } from '@/lib/utils'
+import { formatINR } from '@/lib/utils'
 import type { TrainerCommission } from '@/types/trainer'
 import { toast } from '@/components/app/ui/toast'
 
 export default function TrainerCommissionPage() {
-  const [selectedTrainerId, setSelectedTrainerId] = useState('usr_tr_head_01')
+  const { user } = useAuth()
+  const roleSlug = (user?.role?.slug || '').toLowerCase()
+  const isManager = ['owner_admin', 'owner', 'head_trainer'].includes(roleSlug)
+  const [selectedTrainerId, setSelectedTrainerId] = useState(user?.id || 'usr_staff_03')
   const [commissions, setCommissions] = useState<TrainerCommission[]>([])
 
-  const refreshCommissions = () => {
-    setCommissions(getCommissionLedger(selectedTrainerId))
-  }
+  useEffect(() => {
+    if (!isManager && user?.id && selectedTrainerId !== user.id) {
+      setSelectedTrainerId(user.id)
+    }
+  }, [isManager, user?.id, selectedTrainerId])
+
+  const effectiveTrainerId = isManager ? selectedTrainerId : (user?.id || selectedTrainerId)
+  const cfg = getPendingConfig()
+  const perSessionMinor = cfg.pt_commission_basis
+    ? Math.round((169900 * cfg.pt_commission_pct) / 100)
+    : 0
+
+  const refreshCommissions = React.useCallback(async () => {
+    const localRows = getCommissionLedger(effectiveTrainerId)
+    try {
+      const res = await fetch(`/api/pt-ledger?trainerId=${encodeURIComponent(effectiveTrainerId)}`)
+      const data = res.ok ? await res.json() : null
+      if (Array.isArray(data?.logs)) {
+        const mapped: TrainerCommission[] = data.logs.map((l: any) => ({
+          id: `comm_${l.id}`,
+          trainerId: l.trainerId,
+          trainerName: l.trainerName,
+          sessionId: l.id,
+          clientName: l.memberName,
+          date: l.date,
+          sessionValueMinor: 169900,
+          amountMinor: perSessionMinor,
+          basisUsed: cfg.pt_commission_basis || 'not_configured',
+          payoutStatus: cfg.pt_commission_basis ? 'accrued' : 'blocked_pending_config',
+        }))
+        setCommissions(mapped)
+        return
+      }
+    } catch {
+      // ignore fallback
+    }
+    setCommissions(localRows)
+  }, [effectiveTrainerId, perSessionMinor, cfg.pt_commission_basis])
 
   useEffect(() => {
     refreshCommissions()
+  }, [refreshCommissions])
 
-    const handleUpdate = () => refreshCommissions()
-    window.addEventListener('dna360_trainers_updated', handleUpdate)
-    return () => window.removeEventListener('dna360_trainers_updated', handleUpdate)
-  }, [selectedTrainerId])
+  useRealtimeSync({
+    tables: ['PTSessionLog'],
+    onSync: refreshCommissions,
+    localEvents: ['dna360_pt_sessions_updated'],
+    channelKey: `commissions_${effectiveTrainerId}`,
+  })
 
-  const selectedTrainer = SEEDED_TRAINERS.find((t) => t.id === selectedTrainerId) || SEEDED_TRAINERS[0]
+  const selectedTrainer =
+    SEEDED_TRAINERS.find((t) => t.id === effectiveTrainerId) ||
+    (user ? { id: user.id, name: user.name } : SEEDED_TRAINERS[0])
   const totalAccruedMinor = commissions.reduce((acc, c) => acc + (c.payoutStatus === 'accrued' ? c.amountMinor : 0), 0)
   const totalPaidMinor = commissions.reduce((acc, c) => acc + (c.payoutStatus === 'paid' ? c.amountMinor : 0), 0)
 
@@ -127,18 +173,20 @@ export default function TrainerCommissionPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="w-full sm:w-56">
-            <Select value={selectedTrainerId} onValueChange={setSelectedTrainerId}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {SEEDED_TRAINERS.map((t) => (
-                  <SelectItem key={t.id} value={t.id}>
-                    {t.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          {isManager && (
+            <div className="w-full sm:w-56">
+              <Select value={effectiveTrainerId} onValueChange={setSelectedTrainerId}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {SEEDED_TRAINERS.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
 
           <Button variant="secondary" size="sm" onClick={handleExportCsv} icon={<Download className="w-3.5 h-3.5" />}>
             Export Payroll CSV
@@ -169,10 +217,10 @@ export default function TrainerCommissionPage() {
           icon={<Trophy className="w-5 h-5 text-[var(--app-warning)]" />}
         />
         <StatCard
-          label="Standard Rate / Session"
-          value={80000}
+          label="Configured Rate / Session"
+          value={perSessionMinor}
           prefix="₹"
-          formatValue={(v) => formatINR(v).replace('₹', '')}
+          formatValue={(v) => (v > 0 ? formatINR(v).replace('₹', '') : 'Not Set')}
           icon={<Users className="w-5 h-5 text-[var(--app-info)]" />}
         />
       </div>
@@ -183,7 +231,7 @@ export default function TrainerCommissionPage() {
         data={commissions}
         status="success"
         page={1}
-        pageSize={commissions.length}
+        pageSize={Math.max(10, commissions.length)}
         total={commissions.length}
         getRowId={(row) => row.id}
         emptyTitle="No commission entries recorded for this coach"

@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import {
   TrendingUp,
   Target,
@@ -12,6 +12,7 @@ import {
   HelpCircle,
 } from 'lucide-react'
 import { formatINR } from '@/lib/gst'
+import { getStoredInvoices } from '@/lib/billing'
 import { cn } from '@/lib/utils'
 
 export interface MonthTargetAchievement {
@@ -21,21 +22,36 @@ export interface MonthTargetAchievement {
   isCurrent?: boolean
 }
 
-function buildTwelveMonthData(): MonthTargetAchievement[] {
+function buildTwelveMonthData(invoices: any[]): MonthTargetAchievement[] {
   const data: MonthTargetAchievement[] = []
-  const targets = [10.0, 10.5, 12.0, 11.5, 11.0, 13.0, 12.0, 12.5, 13.0, 13.5, 14.0, 12.5]
-  const achieved = [10.4, 11.2, 13.1, 10.8, 11.6, 14.2, 12.8, 13.4, 12.9, 14.8, 15.1, 8.4]
+  const byMonth = new Map<string, number>()
+
+  for (const inv of invoices) {
+    if (!inv || inv.status === 'void' || !inv.issueDate) continue
+    const ym = String(inv.issueDate).slice(0, 7)
+    const paid = Number(inv.paidAmountMinor ?? inv.grandTotalMinor ?? 0)
+    byMonth.set(ym, (byMonth.get(ym) || 0) + paid)
+  }
+
+  const nonZeroMonths = Array.from(byMonth.values()).filter((v) => v > 0)
+  const baselineTargetLakhs =
+    nonZeroMonths.length > 0
+      ? Math.max(5, Math.round((nonZeroMonths.reduce((a, b) => a + b, 0) / nonZeroMonths.length / 10000000) * 10) / 10)
+      : 12.0
 
   const now = new Date()
   for (let i = 11; i >= 0; i--) {
     const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
+    const ymKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
     const monthShort = d.toLocaleDateString('en-US', { month: 'short' })
     const yearShort = String(d.getFullYear()).slice(-2)
     const isCurrent = i === 0
+    const minorTotal = byMonth.get(ymKey) || 0
+    const achievedLakhs = Math.round((minorTotal / 10000000) * 100) / 100
     data.push({
       month: `${monthShort} ${yearShort}`,
-      targetLakhs: targets[11 - i],
-      achievedLakhs: achieved[11 - i],
+      targetLakhs: baselineTargetLakhs,
+      achievedLakhs,
       isCurrent,
     })
   }
@@ -50,7 +66,20 @@ export default function TargetAchievementChart({
   compact?: boolean
 }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
-  const twelveMonthData = React.useMemo(() => buildTwelveMonthData(), [])
+  const [invoices, setInvoices] = useState<any[]>(() => getStoredInvoices())
+
+  useEffect(() => {
+    fetch('/api/members?includeInvoices=true')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.invoices) && data.invoices.length > 0) {
+          setInvoices(data.invoices)
+        }
+      })
+      .catch(() => null)
+  }, [])
+
+  const twelveMonthData = React.useMemo(() => buildTwelveMonthData(invoices), [invoices])
   const currentMonthLabel = React.useMemo(() => {
     return new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
   }, [])
@@ -59,8 +88,8 @@ export default function TargetAchievementChart({
   const currentMonthData = twelveMonthData.find((d) => d.isCurrent) || twelveMonthData[twelveMonthData.length - 1]
   const currentTargetLakhs = currentMonthData.targetLakhs
   const currentAchievedLakhs = currentMonthData.achievedLakhs
-  const currentPct = Math.round((currentAchievedLakhs / currentTargetLakhs) * 1000) / 10
-  const currentRemainingLakhs = Math.max(0, Math.round((currentTargetLakhs - currentAchievedLakhs) * 10) / 10)
+  const currentPct = currentTargetLakhs > 0 ? Math.round((currentAchievedLakhs / currentTargetLakhs) * 1000) / 10 : 0
+  const currentRemainingLakhs = Math.max(0, Math.round((currentTargetLakhs - currentAchievedLakhs) * 100) / 100)
 
   // Max value for scaling
   const maxLakhs = Math.max(...twelveMonthData.map((d) => Math.max(d.targetLakhs, d.achievedLakhs)), 16)
@@ -68,7 +97,7 @@ export default function TargetAchievementChart({
   // 12-month aggregated metrics
   const totalTargetLakhs = twelveMonthData.reduce((acc, d) => acc + d.targetLakhs, 0)
   const totalAchievedLakhs = twelveMonthData.reduce((acc, d) => acc + d.achievedLakhs, 0)
-  const overallPct = Math.round((totalAchievedLakhs / totalTargetLakhs) * 1000) / 10
+  const overallPct = totalTargetLakhs > 0 ? Math.round((totalAchievedLakhs / totalTargetLakhs) * 1000) / 10 : 0
 
   return (
     <div

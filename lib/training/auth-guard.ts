@@ -163,7 +163,12 @@ export function verifySignedMediaToken(
     .update(payload)
     .digest('hex')
 
-  return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expectedSig))
+  const sigBuf = Buffer.from(signature || '')
+  const expectedBuf = Buffer.from(expectedSig)
+  if (sigBuf.length !== expectedBuf.length) {
+    return false
+  }
+  return crypto.timingSafeEqual(sigBuf, expectedBuf)
 }
 
 /**

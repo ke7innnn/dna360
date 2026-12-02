@@ -20,6 +20,7 @@ import InvoiceModal from '@/components/app/billing/InvoiceModal'
 import CreateInvoiceModal from '@/components/app/billing/CreateInvoiceModal'
 import CreditNoteModal from '@/components/app/billing/CreditNoteModal'
 import { getInvoices, voidInvoice } from '@/lib/billing'
+import { useRealtimeSync } from '@/hooks/useRealtimeSync'
 import { formatINR } from '@/lib/gst'
 import { formatDateTime } from '@/lib/utils'
 import type { TaxInvoice, InvoiceStatus } from '@/types/billing'
@@ -58,7 +59,7 @@ function BillingPageContent() {
   const [page, setPage] = useState(1)
   const pageSize = 12
 
-  const refreshInvoices = () => {
+  const refreshInvoices = React.useCallback(() => {
     const list = getInvoices({
       search,
       status: statusFilter as any,
@@ -68,7 +69,7 @@ function BillingPageContent() {
     fetch('/api/members?includeInvoices=true')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (Array.isArray(data?.invoices) && data.invoices.length > 0) {
+        if (Array.isArray(data?.invoices)) {
           const allLocal = getInvoices({})
           const map = new Map<string, TaxInvoice>()
           for (const inv of allLocal) {
@@ -103,7 +104,7 @@ function BillingPageContent() {
             }
           }
           if (typeof window !== 'undefined') {
-            localStorage.setItem('dna360_invoices', JSON.stringify(Array.from(map.values())))
+            localStorage.setItem('dna360_invoices_v2', JSON.stringify(Array.from(map.values())))
           }
           setInvoices(
             getInvoices({
@@ -115,14 +116,18 @@ function BillingPageContent() {
         }
       })
       .catch(() => null)
-  }
+  }, [search, statusFilter, paymentModeFilter])
 
   useEffect(() => {
     refreshInvoices()
-    const handleUpdate = () => refreshInvoices()
-    window.addEventListener('dna360_invoices_updated', handleUpdate)
-    return () => window.removeEventListener('dna360_invoices_updated', handleUpdate)
-  }, [search, statusFilter, paymentModeFilter])
+  }, [refreshInvoices])
+
+  useRealtimeSync({
+    tables: ['Invoice', 'Payment'],
+    onSync: refreshInvoices,
+    localEvents: ['dna360_invoices_updated'],
+    channelKey: 'billing_invoices',
+  })
 
   const statusMap: Record<InvoiceStatus, { status: string; label: string }> = {
     paid: { status: 'ok', label: 'Paid' },

@@ -16,12 +16,24 @@ import { Card } from '@/components/app/ui/glass-card'
 import Button from '@/components/app/ui/button'
 import { toast } from '@/components/app/ui/toast'
 
+import { useAuth } from '@/context/AuthContext'
+import { useMemberPortalSync } from '@/hooks/useMemberPortalSync'
+
 export default function MemberOnboardingForkPage() {
   const router = useRouter()
+  const { user } = useAuth()
+  const { profile } = useMemberPortalSync()
   const [selectedMode, setSelectedMode] = useState<'SELF' | 'TRAINER' | null>(null)
   const [requestSubmitted, setRequestSubmitted] = useState(false)
 
-  const handleSelectSelfCoached = () => {
+  const handleSelectSelfCoached = async () => {
+    try {
+      await fetch('/api/member/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'UPDATE_PROFILE', coachingMode: 'SELF_COACHED' }),
+      })
+    } catch {}
     toast.success('Self-Coached Mode Active', {
       description: 'You have full access to freestyle logging, gym library, and PR tracking.',
     })
@@ -29,28 +41,32 @@ export default function MemberOnboardingForkPage() {
   }
 
   const handleSelectTrainerLed = () => {
-    // In our system, if member already has assigned trainer, route them to /m
-    // Otherwise show request-a-trainer prompt
+    if (profile?.assignedTrainer) {
+      toast.info(`Your assigned coach is ${profile.assignedTrainer}`)
+      router.push('/m/programs')
+      return
+    }
     setSelectedMode('TRAINER')
   }
 
-  const handleSubmitTrainerRequest = () => {
+  const handleSubmitTrainerRequest = async () => {
     setRequestSubmitted(true)
-    if (typeof window !== 'undefined') {
-      fetch('/api/inquiries', {
+    try {
+      await fetch('/api/inquiries', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: 'Member Portal PT Request',
-          phone: '+919820012345',
+          name: profile?.memberName || user?.name || 'Member PT Inquiry',
+          phone: profile?.phone || user?.phone || '',
+          email: profile?.email || user?.email || undefined,
           interest: 'Personal Training (1-on-1 Coaching)',
           source: 'Member App Onboarding',
-          notes: 'Member requested trainer assignment via /m/onboarding',
+          notes: `Member ${profile?.memberCode || user?.id || ''} requested trainer assignment via /m/onboarding`,
         }),
-      }).catch(() => {})
-    }
+      })
+    } catch {}
     toast.success('Trainer Request Sent', {
-      description: 'Head Coach Rajesh Poojary has received your PT inquiry lead.',
+      description: 'Our coaching desk will assign a personal trainer to your profile.',
     })
     setTimeout(() => {
       router.push('/m')
@@ -58,7 +74,7 @@ export default function MemberOnboardingForkPage() {
   }
 
   return (
-    <div className="min-h-[70vh] flex items-center justify-center p-4">
+    <div className="min-h-[70vh] flex items-center justify-center p-4 pb-28">
       <Card className="max-w-md w-full p-6 sm:p-8 border-[rgba(59,130,246,0.3)] shadow-2xl space-y-6">
         <div className="text-center space-y-1.5">
           <span className="text-[11px] font-mono uppercase tracking-widest text-[#60A5FA] font-semibold">
@@ -68,7 +84,7 @@ export default function MemberOnboardingForkPage() {
             How do you want to train?
           </h2>
           <p className="text-xs text-[var(--muted)]">
-            One question, two choices. You can change this anytime in settings (§4).
+            One question, two choices. You can update your training preference anytime.
           </p>
         </div>
 

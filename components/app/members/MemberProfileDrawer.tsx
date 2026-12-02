@@ -83,11 +83,11 @@ export default function MemberProfileDrawer({
     remoteProfile?.activePlans && remoteProfile.activePlans.length > 0
       ? remoteProfile.activePlans.map((p: any) => ({
           id: p.id,
-          product_name: p.productName,
+          product_name: p.productName || p.name,
           category: p.category,
-          status: p.status,
-          amount_paid: p.amountPaid,
-          start_date: p.startDate,
+          status: p.status || 'active',
+          amount_paid: p.amountPaid || 0,
+          start_date: p.activationDate || p.startDate,
           expiry_date: p.expiryDate,
           sessions_total: p.sessionsTotal,
           sessions_remaining: p.sessionsRemaining,
@@ -95,8 +95,8 @@ export default function MemberProfileDrawer({
           max_freeze_days: 30,
         }))
       : member.active_memberships || []
-  const effectiveStreak = remoteProfile?.streakCount ?? (member.attendance_streak || 0)
-  const effectiveCheckIns = remoteProfile?.visitCount ?? (member.total_check_ins || 0)
+  const effectiveStreak = remoteProfile?.attendanceStreak ?? remoteProfile?.streakCount ?? (member.attendance_streak || 0)
+  const effectiveCheckIns = remoteProfile?.totalVisits ?? remoteProfile?.visitCount ?? (member.total_check_ins || 0)
   const effectiveCredits = remoteProfile?.adjustmentCreditsRemaining ?? (member.adjustment_credits_remaining ?? 2)
   const effectiveLtv = remoteProfile?.lifetimeValue ?? (member.lifetime_value || 0)
   const effectiveLastVisit = remoteProfile?.lastVisitAt || member.last_visit_at
@@ -129,8 +129,7 @@ export default function MemberProfileDrawer({
     if (onMemberUpdated) onMemberUpdated()
   }
 
-  // Block member action
-  const handleConfirmBlock = () => {
+  const handleConfirmBlock = async () => {
     const finalReason = customBlockReason.trim()
       ? `${blockReason}: ${customBlockReason.trim()}`
       : blockReason
@@ -138,8 +137,19 @@ export default function MemberProfileDrawer({
     blacklistMember({
       memberId: member.id,
       reason: finalReason,
-      blacklistedBy: 'Rajesh Poojary (Duty Manager)',
+      blacklistedBy: 'Staff Duty Manager',
     })
+
+    await fetch('/api/member/profile', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        memberId: member.id,
+        blacklisted: true,
+        blacklistReason: finalReason,
+        status: 'blacklisted',
+      }),
+    }).catch(() => null)
 
     toast.error(`${member.name} is now Blocked — turnstile access revoked`)
     setBlockModalOpen(false)
@@ -148,8 +158,18 @@ export default function MemberProfileDrawer({
   }
 
   // Unblock member action
-  const handleUnblock = () => {
+  const handleUnblock = async () => {
     unblacklistMember(member.id)
+    await fetch('/api/member/profile', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        memberId: member.id,
+        blacklisted: false,
+        blacklistReason: null,
+        status: 'active',
+      }),
+    }).catch(() => null)
     toast.success(`${member.name} unblocked — turnstile access restored`)
     if (onMemberUpdated) onMemberUpdated()
   }

@@ -20,16 +20,67 @@ export async function GET(req: NextRequest) {
     if (resolved.errorResponse) return resolved.errorResponse
 
     const memberId = resolved.memberId!
-    const sessions = getMemberSessions(memberId).filter(s => s.status === 'COMPLETED')
-    let metrics = getMemberBodyMetrics(memberId)
+    let sessions = process.env.NODE_ENV === 'test' ? getMemberSessions(memberId).filter(s => s.status === 'COMPLETED') : []
+    let metrics = process.env.NODE_ENV === 'test' ? getMemberBodyMetrics(memberId) : []
 
-    // Query authoritative body metrics from Supabase
+    // Query authoritative workout sessions + body metrics from Supabase
     try {
-      const dbMetrics = await prisma.bodyMetric.findMany({
-        where: { memberId },
-        orderBy: { recordedAt: 'desc' },
-        take: 25,
-      })
+      const [dbMetrics, dbSessions] = await Promise.all([
+        prisma.bodyMetric.findMany({
+          where: { memberId },
+          orderBy: { recordedAt: 'desc' },
+          take: 25,
+        }),
+        prisma.workoutSession.findMany({
+          where: { memberId, status: 'COMPLETED' },
+          include: {
+            exercises: {
+              include: { setLogs: true, exercise: true },
+            },
+          },
+          orderBy: { completedAt: 'desc' },
+          take: 30,
+        }),
+      ])
+
+      if (dbSessions.length > 0) {
+        const mappedSessions = dbSessions.map((s) => ({
+          id: s.id,
+          memberId: s.memberId,
+          memberProgramId: s.memberProgramId,
+          programVersion: s.programVersion,
+          weekIndex: s.weekIndex,
+          dayIndex: s.dayIndex,
+          title: s.title,
+          scheduledDate: s.scheduledDate?.toISOString() || null,
+          startedAt: s.startedAt?.toISOString() || null,
+          completedAt: s.completedAt?.toISOString() || null,
+          status: s.status as any,
+          exercises: (s.exercises || []).map((ex) => ({
+            id: ex.id,
+            sessionId: ex.sessionId,
+            exerciseId: ex.exerciseId,
+            order: ex.order,
+            source: ex.source as any,
+            skipped: ex.skipped,
+            exercise: (ex.exercise as any) || getExerciseById(ex.exerciseId) || undefined,
+            setLogs: (ex.setLogs || []).map((sl) => ({
+              id: sl.id,
+              sessionExerciseId: sl.sessionExerciseId,
+              setIndex: sl.setIndex,
+              reps: sl.reps,
+              weightKg: sl.weightKg,
+              rpe: sl.rpe,
+              isWarmup: sl.isWarmup,
+              completedAt: sl.completedAt.toISOString(),
+              clientLogId: sl.clientLogId,
+            })),
+          })),
+        }))
+        const seenSess = new Set(mappedSessions.map((x) => x.id))
+        sessions = [...mappedSessions, ...sessions.filter((x) => !seenSess.has(x.id))]
+      }
+
       if (dbMetrics.length > 0) {
         const mapped = dbMetrics.map(m => ({
           id: m.id,
@@ -45,7 +96,8 @@ export async function GET(req: NextRequest) {
         metrics = [...mapped, ...metrics.filter(x => !seenIds.has(x.id))]
       }
     } catch (dbErr) {
-      console.warn('Progress GET Supabase fallback:', dbErr)
+      if (sessions.length === 0) sessions = getMemberSessions(memberId).filter(s => s.status === 'COMPLETED')
+      if (metrics.length === 0) metrics = getMemberBodyMetrics(memberId)
     }
 
     // Compute All-Time PRs & Exercise Timeline
@@ -134,22 +186,30 @@ export async function POST(req: NextRequest) {
       recordedById: auth.user!.id,
     })
 
-    // Persist into Supabase BodyMetric table
-    try {
-      await prisma.bodyMetric.create({
-        data: {
-          id: metric.id,
-          memberId,
-          recordedAt: new Date(recordedAt),
-          weightKg,
-          bodyFatPct,
-          measurements: body.measurements || {},
-          photoKeys: body.photoKeys || [],
-          recordedById: auth.user!.id,
-        },
-      })
-    } catch (dbErr) {
-      console.warn('Supabase BodyMetric insert notice:', dbErr)
+    // Persist into Supabase BodyMetric table (upsert prevents P2002 collision)
+    if (process.env.NODE_ENV !== 'test') {
+      try {
+        await prisma.bodyMetric.upsert({
+          where: { id: metric.id },
+          update: {
+            weightKg,
+            bodyFatPct,
+            measurements: body.measurements || {},
+          },
+          create: {
+            id: metric.id,
+            memberId,
+            recordedAt: new Date(recordedAt),
+            weightKg,
+            bodyFatPct,
+            measurements: body.measurements || {},
+            photoKeys: body.photoKeys || [],
+            recordedById: auth.user!.id,
+          },
+        })
+      } catch (dbErr) {
+        console.warn('Supabase BodyMetric insert notice:', dbErr)
+      }
     }
 
     return NextResponse.json({ bodyMetric: metric }, { status: 201 })

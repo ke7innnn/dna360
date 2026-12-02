@@ -17,6 +17,7 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { getTrainerContactForMember } from '@/lib/trainers'
 
 interface TabItem {
   id: string
@@ -34,7 +35,15 @@ interface SideOption {
   action: () => void
 }
 
-export default function MemberBottomTabs() {
+export default function MemberBottomTabs({
+  trainerName,
+  trainerPhone,
+  memberCode,
+}: {
+  trainerName?: string | null
+  trainerPhone?: string | null
+  memberCode?: string
+} = {}) {
   const pathname = usePathname()
   const router = useRouter()
   const [sideMenuOpen, setSideMenuOpen] = useState(false)
@@ -128,13 +137,19 @@ export default function MemberBottomTabs() {
     },
     {
       id: 'whatsapp-coach',
-      label: 'WhatsApp Coach',
-      desc: 'Direct trainer ping',
+      label: trainerName ? `WhatsApp ${trainerName.split(' ')[0]}` : 'WhatsApp Coach Desk',
+      desc: trainerName ? 'Direct trainer support' : 'DNA 360 Powai Coaching Desk',
       icon: <MessageCircle className="w-4 h-4 text-white" />,
       color: 'from-[#06B6D4] to-[#0284C7] shadow-[0_0_12px_rgba(2,132,199,0.4)]',
       action: () => {
         setSideMenuOpen(false)
-        window.open('https://wa.me/919820012345?text=Hey%20Coach,%20checking%20in%20from%20DNA%20360', '_blank')
+        const resolved = trainerName ? getTrainerContactForMember(trainerName) : null
+        const rawPhone = trainerPhone || resolved?.phone || '+919820036000'
+        const digits = rawPhone.replace(/\D/g, '')
+        const msg = encodeURIComponent(
+          `Hi ${trainerName || 'DNA 360 Coaching Desk'}, checking in${memberCode ? ` (${memberCode})` : ''} from DNA 360.`
+        )
+        window.open(`https://wa.me/${digits}?text=${msg}`, '_blank', 'noopener,noreferrer')
       },
     },
   ]

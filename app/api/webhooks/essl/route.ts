@@ -133,7 +133,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Verify shared secret when configured
+    // Verify shared secret strictly when configured (fail closed on missing header)
     const headerSecret =
       req.headers.get('x-essl-secret') ||
       req.headers.get('x-api-key') ||
@@ -145,11 +145,10 @@ export async function POST(req: NextRequest) {
       payload.apiKey ||
       payload.Password
 
+    const expectedSecret = process.env.ESSL_WEBHOOK_SECRET || cfg.webhookSecret
     if (
-      cfg.webhookSecret &&
-      headerSecret &&
-      headerSecret !== cfg.webhookSecret &&
-      headerSecret !== cfg.password
+      expectedSecret &&
+      (!headerSecret || (headerSecret !== expectedSecret && headerSecret !== cfg.password))
     ) {
       return NextResponse.json(
         { error: 'Unauthorized eSSL webhook signature or secret' },
@@ -251,101 +250,100 @@ export async function POST(req: NextRequest) {
 
     const q = lookupKey.toLowerCase()
     const numericSuffix = q.replace(/\D/g, '')
+    const codeYearSuffix =
+      numericSuffix.length === 6 && /^(2\d)(\d{4})$/.test(numericSuffix)
+        ? `DNA-20${numericSuffix.slice(0, 2)}-${numericSuffix.slice(2)}`
+        : numericSuffix.length >= 1 && numericSuffix.length <= 4
+          ? `-${numericSuffix.padStart(4, '0')}`
+          : null
 
-    // 1. Resolve member from seeded deterministic cohort or live Prisma DB
-    // Supports full code (`DNA-2025-0001`), numeric `UserId` (`1`, `0001`, `462`), `mem_001`, or 10-digit phone
-    let matchedMember = SEEDED_MEMBERS.find(
-      (m) =>
-        m.id.toLowerCase() === q ||
-        m.member_code.toLowerCase() === q ||
-        (numericSuffix.length >= 1 &&
-          numericSuffix.length <= 4 &&
-          m.member_code.toLowerCase().endsWith(`-${numericSuffix.padStart(4, '0')}`)) ||
-        m.phone.replace(/\D/g, '').endsWith(numericSuffix && numericSuffix.length >= 10 ? numericSuffix.slice(-10) : '___none___')
-    )
+    // 1. Resolve member from live Prisma PostgreSQL FIRST (zero fake expiry fallback)
+    let matchedMember: any = null
 
     try {
+      const orClause: any[] = [
+        { id: lookupKey },
+        { memberCode: { equals: lookupKey, mode: 'insensitive' } },
+      ]
+      if (codeYearSuffix) {
+        orClause.push({ memberCode: { endsWith: codeYearSuffix, mode: 'insensitive' } })
+      }
+      if (numericSuffix.length >= 10) {
+        orClause.push({ phone: { endsWith: numericSuffix.slice(-10) } })
+      }
+
       const dbMember = await prisma.member.findFirst({
-        where: {
-          OR: [
-            { id: lookupKey },
-            { memberCode: { equals: lookupKey, mode: 'insensitive' } },
-            { phone: { contains: lookupKey } },
-          ],
-        },
+        where: { OR: orClause },
         include: {
           memberships: {
-            where: { status: 'active' },
+            orderBy: { createdAt: 'desc' },
           },
         },
       })
       if (dbMember) {
-        const activeDbMs = dbMember.memberships?.[0]
-        const expDateStr =
-          activeDbMs?.expiryDate ||
-          matchedMember?.active_memberships?.[0]?.expiry_date ||
-          '2026-12-31'
-
-        if (matchedMember) {
-          matchedMember = normalizeMember({
-            ...matchedMember,
-            status: (dbMember.status as any) || matchedMember.status,
-            attendance_streak: dbMember.attendanceStreak ?? matchedMember.attendance_streak,
-            total_check_ins: dbMember.totalCheckIns ?? matchedMember.total_check_ins,
-            active_memberships: matchedMember.active_memberships.map((ms, idx) =>
-              idx === 0 ? { ...ms, expiry_date: expDateStr } : ms
-            ),
-          })
-        } else {
-          matchedMember = normalizeMember({
-            id: dbMember.id,
-            member_code: dbMember.memberCode || `DNA-2025-${dbMember.id.slice(-4).toUpperCase()}`,
-            name: dbMember.name,
-            email: dbMember.email || null,
-            phone: dbMember.phone,
-            gender: (dbMember.gender || 'male').toLowerCase(),
-            dob: dbMember.dob || '1995-01-01',
-            joined_date: dbMember.joinedDate || '2025-01-15',
-            status: (dbMember.status || 'active').toLowerCase(),
-            attendance_streak: dbMember.attendanceStreak || 0,
-            total_check_ins: dbMember.totalCheckIns || 0,
-            last_visit_at: dbMember.lastVisitAt || new Date().toISOString(),
-            active_memberships: [
-              {
-                id: activeDbMs?.id || `ms_${dbMember.id}_01`,
-                product_id: activeDbMs?.productId || 'prod_1',
-                product_name: activeDbMs?.productName || 'Annual Gym Membership Package 1',
-                product_category: 'gym_membership',
-                enrolment_date: dbMember.joinedDate || '2025-01-15',
-                activation_date: activeDbMs?.activationDate || dbMember.joinedDate || '2025-01-15',
-                expiry_date: expDateStr,
-                amount_paid: Number(activeDbMs?.amountPaid || 3500000),
-                discount_amount: 0,
-                discount_reason: null,
-                discount_approved_by: null,
-                tax_rate: 0.05,
-                status: 'active',
-                invoice_id: `inv_${dbMember.id}`,
-                invoice_number: `DNA/2026-27/DB`,
-                sales_rep_id: 'usr_fc_01',
-                sales_rep_name: 'Rajesh Poojary',
-                sessions_total: activeDbMs?.sessionsTotal ?? null,
-                sessions_consumed: activeDbMs?.sessionsConsumed ?? null,
-                sessions_remaining: activeDbMs?.sessionsRemaining ?? null,
-                access_window: null,
-                void_reason: null,
-                voided_by: null,
-                voided_at: null,
-                transferred_from: null,
-                transferred_to: null,
-                transfer_fee_invoice_id: null,
-              },
-            ],
-          })
-        }
+        matchedMember = normalizeMember({
+          id: dbMember.id,
+          member_code: dbMember.memberCode,
+          first_name: dbMember.firstName,
+          last_name: dbMember.lastName,
+          name: dbMember.name,
+          email: dbMember.email || null,
+          phone: dbMember.phone,
+          gender: (dbMember.gender || 'other').toLowerCase(),
+          dob: dbMember.dob || '',
+          joined_date: dbMember.joinedDate,
+          status: (dbMember.status || 'active').toLowerCase(),
+          blacklisted: Boolean(dbMember.blacklisted),
+          blacklist_reason: dbMember.blacklistReason || null,
+          attendance_streak: dbMember.attendanceStreak || 0,
+          total_check_ins: dbMember.totalCheckIns || 0,
+          last_visit_at: dbMember.lastVisitAt?.toISOString() || undefined,
+          special_inclusions: dbMember.specialInclusions ? [dbMember.specialInclusions] : undefined,
+          adjustment_credits_remaining: dbMember.adjustmentCreditsRemaining ?? 0,
+          active_memberships: dbMember.memberships
+            .filter((ms) => ms.status === 'active')
+            .map((ms) => ({
+              id: ms.id,
+              product_id: ms.productId,
+              product_name: ms.productName,
+              product_category: ms.category,
+              enrolment_date: ms.enrolmentDate,
+              activation_date: ms.activationDate || ms.enrolmentDate,
+              expiry_date: ms.expiryDate || undefined,
+              amount_paid: Number(ms.amountPaid || 0),
+              discount_amount: Number(ms.discountAmount || 0),
+              discount_reason: null,
+              discount_approved_by: null,
+              tax_rate: ms.taxRate ?? 0.05,
+              status: ms.status,
+              invoice_id: ms.invoiceId || '',
+              invoice_number: ms.invoiceNumber || '',
+              sales_rep_id: '',
+              sales_rep_name: '',
+              sessions_total: ms.sessionsTotal ?? null,
+              sessions_consumed: ms.sessionsConsumed ?? null,
+              sessions_remaining: ms.sessionsRemaining ?? null,
+              access_window: null,
+              void_reason: null,
+              voided_by: null,
+              voided_at: null,
+              transferred_from: null,
+              transferred_to: null,
+              transfer_fee_invoice_id: null,
+            })),
+        })
       }
     } catch {
-      // fallback to seeded member evaluation
+      // Fallback to seeded cohort ONLY when DB is unavailable
+      matchedMember = SEEDED_MEMBERS.find(
+        (m) =>
+          m.id.toLowerCase() === q ||
+          m.member_code.toLowerCase() === q ||
+          (numericSuffix.length >= 1 &&
+            numericSuffix.length <= 4 &&
+            m.member_code.toLowerCase().endsWith(`-${numericSuffix.padStart(4, '0')}`)) ||
+          m.phone.replace(/\D/g, '').endsWith(numericSuffix && numericSuffix.length >= 10 ? numericSuffix.slice(-10) : '___none___')
+      )
     }
 
     if (!matchedMember) {

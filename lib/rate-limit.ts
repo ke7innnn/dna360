@@ -103,46 +103,46 @@ export async function checkLockout(
 
   const supabaseAdmin = getSupabaseAdmin()
 
-  for (const key of keysToCheck) {
-    // 1. Check Supabase login_attempts table if admin client available
-    if (supabaseAdmin) {
-      try {
-        const { data } = await supabaseAdmin
-          .from('login_attempts')
-          .select('locked_until, attempts')
-          .eq('identifier', key)
-          .maybeSingle()
-
-        if (data?.locked_until) {
-          const lockedUntilMs = new Date(data.locked_until).getTime()
-          if (now < lockedUntilMs) {
-            const remainingSeconds = Math.ceil((lockedUntilMs - now) / 1000)
-            return { isLocked: true, remainingSeconds }
+  const checks = await Promise.all(
+    keysToCheck.map(async (key) => {
+      if (supabaseAdmin) {
+        try {
+          const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500))
+          const queryPromise = supabaseAdmin
+            .from('login_attempts')
+            .select('locked_until, attempts')
+            .eq('identifier', key)
+            .maybeSingle()
+            .then((r: any) => r?.data || null)
+          const data = await Promise.race([queryPromise, timeoutPromise])
+          if (data?.locked_until) {
+            const lockedUntilMs = new Date(data.locked_until).getTime()
+            if (now < lockedUntilMs) {
+              return { isLocked: true, remainingSeconds: Math.ceil((lockedUntilMs - now) / 1000) }
+            }
           }
+        } catch {
+          // Fall back to memory store
         }
-      } catch {
-        // Fall back to memory store
       }
-    }
 
-    // 2. Check volatile container memory
-    let mem = memoryLoginAttempts.get(key)
-
-    // 3. Fallback to durable cross-cold-start store if container memory was purged
-    if (!mem) {
-      mem = durableLoginAttempts.get(key)
-      if (mem) {
-        memoryLoginAttempts.set(key, mem)
+      let mem = memoryLoginAttempts.get(key)
+      if (!mem) {
+        mem = durableLoginAttempts.get(key)
+        if (mem) {
+          memoryLoginAttempts.set(key, mem)
+        }
       }
-    }
 
-    if (mem?.lockedUntil) {
-      if (now < mem.lockedUntil) {
-        const remainingSeconds = Math.ceil((mem.lockedUntil - now) / 1000)
-        return { isLocked: true, remainingSeconds }
+      if (mem?.lockedUntil && now < mem.lockedUntil) {
+        return { isLocked: true, remainingSeconds: Math.ceil((mem.lockedUntil - now) / 1000) }
       }
-    }
-  }
+      return null
+    })
+  )
+
+  const hitLock = checks.find((c) => c?.isLocked)
+  if (hitLock) return hitLock
 
   return { isLocked: false, remainingSeconds: 0 }
 }
@@ -230,11 +230,20 @@ export async function clearAttempts(identifier: string, ip?: string): Promise<vo
   for (const key of keys) {
     memoryLoginAttempts.delete(key)
     durableLoginAttempts.delete(key)
+  }
 
-    if (supabaseAdmin) {
-      try {
-        await supabaseAdmin.from('login_attempts').delete().eq('identifier', key)
-      } catch {}
+  if (supabaseAdmin) {
+    const ops = Promise.all(
+      keys.map((key) =>
+        supabaseAdmin
+          .from('login_attempts')
+          .delete()
+          .eq('identifier', key)
+          .then(() => undefined, () => undefined)
+      )
+    )
+    if (process.env.NODE_ENV === 'test') {
+      await ops
     }
   }
 }

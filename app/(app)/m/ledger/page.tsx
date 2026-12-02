@@ -15,121 +15,101 @@ import {
   MessageCircle,
 } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
-import { getMemberPortalState, resolveMember, MemberPortalState } from '@/lib/memberportal'
-import { getStoredPTSessions, getTrainerContactForMember } from '@/lib/trainers'
+import { useMemberPortalSync } from '@/hooks/useMemberPortalSync'
+import { getTrainerContactForMember } from '@/lib/trainers'
 import type { PTSessionLog } from '@/types/trainer'
 
 export default function MemberPTLedgerPage() {
   const router = useRouter()
   const { user } = useAuth()
+  const { profile } = useMemberPortalSync()
 
-  const [portalState, setPortalState] = useState<MemberPortalState | null>(null)
   const [sessionLogs, setSessionLogs] = useState<PTSessionLog[]>([])
-
-  const member = useMemo(() => resolveMember(user?.id || user?.name), [user?.id, user?.name])
+  const [ptBalance, setPtBalance] = useState<{
+    total: number
+    consumed: number
+    remaining: number
+    productName: string | null
+    expiryDate: string | null
+  }>({
+    total: 0,
+    consumed: 0,
+    remaining: 0,
+    productName: null,
+    expiryDate: null,
+  })
 
   useEffect(() => {
-    const reload = async () => {
-      const ps = getMemberPortalState(user?.id || user?.name)
-      setPortalState(ps)
+    const targetId = profile?.memberId || user?.id
+    if (!targetId || typeof window === 'undefined') return
 
-      const targetId = member?.id || ps.memberId
-      if (targetId) {
-        const allLogs = getStoredPTSessions()
-        const myLogs = allLogs.filter((log) => log.clientId === targetId)
-        setSessionLogs(myLogs)
-
-        // Sync from central Supabase database
-        if (typeof window !== 'undefined') {
-          try {
-            const res = await fetch(`/api/pt-ledger?memberId=${encodeURIComponent(targetId)}`)
-            if (res.ok) {
-              const data = await res.json()
-              if (data.logs && Array.isArray(data.logs)) {
-                const remoteMapped: PTSessionLog[] = data.logs.map((l: any) => ({
-                  id: l.id,
-                  clientId: l.memberId,
-                  clientName: l.memberName,
-                  trainerId: l.trainerId,
-                  trainerName: l.trainerName,
-                  date: l.date,
-                  durationMinutes: l.durationMinutes,
-                  workoutFocus: l.workoutFocus,
-                  rating: l.rating,
-                  clientFeedback: l.clientFeedback,
-                  commissionEarnedMinor: 0,
-                  status: l.status,
-                  ptTier: 'premium',
-                }))
-                setSessionLogs(remoteMapped)
-              }
-              if (data.ptBalance && typeof data.ptBalance.remaining === 'number') {
-                setPortalState((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        ptSessionsRemaining: data.ptBalance.remaining,
-                        ptSessionsTotal: data.ptBalance.total,
-                      }
-                    : prev
-                )
-              }
-            }
-          } catch {
-            // offline fallback
-          }
+    fetch(`/api/pt-ledger?memberId=${encodeURIComponent(targetId)}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data) return
+        if (Array.isArray(data.logs)) {
+          setSessionLogs(
+            data.logs.map((l: any) => ({
+              id: l.id,
+              clientId: l.memberId,
+              clientName: l.memberName,
+              trainerId: l.trainerId,
+              trainerName: l.trainerName,
+              date: l.date,
+              durationMinutes: l.durationMinutes,
+              workoutFocus: l.workoutFocus,
+              rating: l.rating,
+              clientFeedback: l.clientFeedback,
+              commissionEarnedMinor: 0,
+              status: l.status,
+              ptTier: l.ptTier || 'pt',
+            }))
+          )
         }
-      } else {
-        setSessionLogs([])
-      }
-    }
+        if (data.ptBalance) {
+          setPtBalance(data.ptBalance)
+        }
+      })
+      .catch(() => {})
+  }, [profile?.memberId, profile?.ptSessionsRemaining, profile?.recentPtLogs?.length, user?.id])
 
-    reload()
-    window.addEventListener('dna360_memberportal_updated', reload)
-    window.addEventListener('dna360_pt_sessions_updated', reload)
-    window.addEventListener('storage', reload)
-    return () => {
-      window.removeEventListener('dna360_memberportal_updated', reload)
-      window.removeEventListener('dna360_pt_sessions_updated', reload)
-      window.removeEventListener('storage', reload)
-    }
-  }, [user?.id, user?.name, member?.id])
-
-  const ptRemaining = portalState?.ptSessionsRemaining ?? 0
-  const ptTotal = portalState?.ptSessionsTotal ?? 0
+  const ptRemaining = ptBalance.total > 0 ? ptBalance.remaining : (profile?.ptSessionsRemaining ?? 0)
+  const ptTotal = ptBalance.total > 0 ? ptBalance.total : (profile?.ptSessionsTotal ?? 0)
   const rawTrainerName =
     sessionLogs[0]?.trainerName ||
-    portalState?.assignedTrainer ||
-    member?.assigned_trainer_name ||
+    profile?.assignedTrainer ||
     'Not Assigned'
   const trainerContact = useMemo(
-    () => getTrainerContactForMember(rawTrainerName, member?.id),
-    [rawTrainerName, member?.id]
+    () => getTrainerContactForMember(rawTrainerName, profile?.memberId),
+    [rawTrainerName, profile?.memberId]
   )
   const trainerName = trainerContact?.name || rawTrainerName
   const trainerPhone = trainerContact?.phone || null
 
   const openTrainerWhatsApp = (customTrainerName?: string) => {
     const contact = customTrainerName
-      ? getTrainerContactForMember(customTrainerName, member?.id) || trainerContact
+      ? getTrainerContactForMember(customTrainerName, profile?.memberId) || trainerContact
       : trainerContact
-    const digits = (contact?.phone || '+919820041001').replace(/\D/g, '')
+    const rawPhone = contact?.phone || '+919820036000'
+    const digits = rawPhone.replace(/\D/g, '')
     const msg = encodeURIComponent(
-      `Hi Coach ${contact?.name || trainerName}, this is ${member?.name || user?.name || 'Member'} (${member?.member_code || ''}) from DNA 360.`
+      `Hi Coach ${contact?.name || trainerName}, this is ${profile?.memberName || user?.name || 'Member'} (${profile?.memberCode || ''}) from DNA 360.`
     )
     window.open(`https://wa.me/${digits}?text=${msg}`, '_blank', 'noopener,noreferrer')
   }
 
-  // Determine active PT tier
-  const ptPlan = member?.active_memberships?.find(
+  const ptPlan = profile?.activePlans?.find(
     (ms) =>
-      ms.status === 'active' &&
+      ms.category !== 'reformer_pilates' &&
       (ms.category === 'personal_training' ||
-        ms.product_category === 'personal_training' ||
-        (ms.sessions_total !== null && ms.sessions_total > 0 && !ms.product_name?.toLowerCase().includes('pilates')))
+        ms.category === 'pt' ||
+        (ms.sessionsTotal !== null && (ms.sessionsTotal ?? 0) > 0))
   )
 
-  const ptTierTitle = ptPlan?.product_name || (ptTotal > 0 ? 'Personal Training' : 'No Active PT Package')
+  const ptTierTitle =
+    ptBalance.productName ||
+    ptPlan?.productName ||
+    (ptTotal > 0 ? 'Personal Training' : 'No Active PT Package')
   const completedSessions = Math.max(0, ptTotal - ptRemaining)
   const progressPercent = ptTotal > 0 ? Math.min(100, Math.round((ptRemaining / ptTotal) * 100)) : 0
 
@@ -271,7 +251,17 @@ export default function MemberPTLedgerPage() {
               {ptTierTitle}
             </h4>
             <p className="font-sans tabular-nums text-[11px] text-[#60A5FA] font-medium truncate mt-0.5">
-              {ptTotal > 0 ? `${ptTotal} Total Sessions` : 'Available on Upgrade'}
+              {ptTotal > 0 ? (
+                `${ptTotal} Total Sessions`
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('dna:open-upgrade'))}
+                  className="underline hover:text-white cursor-pointer"
+                >
+                  Available on Upgrade
+                </button>
+              )}
             </p>
           </div>
         </div>
@@ -328,7 +318,7 @@ export default function MemberPTLedgerPage() {
 
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 shadow-[0_0_8px_rgba(52,211,153,0.15)] text-[10.5px] font-sans font-semibold tracking-wide uppercase backdrop-blur-md shrink-0">
                     <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                    Signed
+                    {item.status === 'completed' ? 'Signed' : item.status.replace('_', ' ')}
                   </span>
                 </div>
 
@@ -346,7 +336,7 @@ export default function MemberPTLedgerPage() {
                 {/* Bottom Metrics */}
                 <div className="pt-2 border-t border-white/[0.05] flex items-center justify-between">
                   <span className="text-[10px] font-sans uppercase tracking-wider text-[var(--ink-3)] font-medium">
-                    Log #{item.id.replace('pt_sess_', '')}
+                    Log #{item.id.replace(/^pt_(?:sess_|log_)?/, '').slice(0, 12)}
                   </span>
 
                   <div className="flex items-center gap-2">

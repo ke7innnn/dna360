@@ -113,12 +113,20 @@ export function getCrmKpis(): CrmKpis {
     l => l.nextFollowUpDate && l.nextFollowUpDate < todayStr && l.stage !== 'converted' && l.stage !== 'lost'
   ).length
 
+  const oneWeekAgo = Date.now() - 7 * 86400000
+  const trialsThisWeek = leads.filter(
+    l =>
+      (l.stage === 'trial_scheduled' || l.stage === 'trial_attended') &&
+      new Date(l.createdAt).getTime() >= oneWeekAgo
+  ).length
+
   return {
     totalLeadsMtd: total,
     pipelineValueMinor: pipelineValue,
     conversionRatePct: total > 0 ? Math.round((converted / total) * 100) : 0,
     avgDaysToClose: 4,
     overdueFollowUps: overdueCount,
+    trialsThisWeek,
   }
 }
 

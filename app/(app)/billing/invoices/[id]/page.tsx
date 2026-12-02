@@ -28,12 +28,49 @@ export default function InvoiceDetailPage() {
     }
     return null
   })
+  const [loadingRemote, setLoadingRemote] = useState(false)
 
   useEffect(() => {
-    if (invoiceId) {
-      const inv = getInvoiceById(invoiceId)
-      setInvoice(inv)
+    if (!invoiceId) return
+    const localInv = getInvoiceById(invoiceId)
+    if (localInv) {
+      setInvoice(localInv)
+      return
     }
+    setLoadingRemote(true)
+    fetch('/api/members?includeInvoices=true')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const list = Array.isArray(data?.invoices) ? data.invoices : []
+        const remote = list.find((inv: any) => inv.id === invoiceId || inv.invoiceNumber === invoiceId)
+        if (remote) {
+          setInvoice({
+            ...remote,
+            items: remote.items || [
+              {
+                id: `li_${remote.id}`,
+                productId: 'prod_membership',
+                description: remote.notes || 'Gym Membership / Package',
+                sacCode: '999723',
+                quantity: 1,
+                unitPriceInclusiveMinor: remote.grandTotalMinor,
+                discountMinor: 0,
+                taxableMinor: remote.taxableMinor,
+                taxRate: 0.05,
+                cgstMinor: remote.cgstMinor,
+                sgstMinor: remote.sgstMinor,
+                totalMinor: remote.grandTotalMinor,
+              },
+            ],
+            payments: remote.payments || [],
+            totalDiscountMinor: remote.totalDiscountMinor || 0,
+            salesRepId: remote.salesRepId || 'usr_fc_01',
+            createdBy: remote.createdBy || { id: 'system', name: remote.salesRepName || 'System', role: 'Staff' },
+          })
+        }
+      })
+      .catch(() => null)
+      .finally(() => setLoadingRemote(false))
   }, [invoiceId])
 
   const profile = getProfile()
@@ -42,6 +79,13 @@ export default function InvoiceDetailPage() {
   const halfRatePct = ((effectiveTaxRate * 100) / 2).toFixed(1).replace(/\.0$/, '')
 
   if (!invoice) {
+    if (loadingRemote) {
+      return (
+        <div className="space-y-4 max-w-4xl py-12 text-center text-xs text-[var(--app-text-muted)]">
+          Loading GST tax invoice from Supabase...
+        </div>
+      )
+    }
     return (
       <div className="space-y-4 max-w-4xl py-12 text-center">
         <h2 className="font-display text-xl font-semibold text-[var(--app-text-primary)]">
@@ -153,7 +197,7 @@ export default function InvoiceDetailPage() {
             <span className="text-[0.625rem] font-semibold uppercase tracking-wider text-[var(--app-text-muted)] block mb-1">
               Commercial Details
             </span>
-            <p>Sales Consultant: <strong>{invoice.salesRepName || 'Rajesh Poojary'}</strong></p>
+            <p>Sales Consultant: <strong>{invoice.salesRepName || 'Front Desk'}</strong></p>
             <p>Reverse Charge Applicable: <strong>No</strong></p>
           </div>
         </div>
@@ -199,12 +243,18 @@ export default function InvoiceDetailPage() {
         <div className="flex flex-col sm:flex-row justify-between items-start gap-6 pt-2">
           <div className="space-y-2 text-xs text-[var(--app-text-muted)] max-w-sm">
             <p><strong>Bank Details for Direct Settlement:</strong></p>
-            <div className="font-mono text-xs bg-[var(--app-glass-bg)] p-3 rounded-lg border border-[var(--app-glass-border)] space-y-0.5">
-              <p>Bank: {bank.bankName || 'Axis Bank'}</p>
-              <p>A/C: {bank.accountNumber || '921020038912345'}</p>
-              <p>IFSC: {bank.ifscCode || 'UTIB0000123'}</p>
-              <p>Branch: {bank.branchName || 'Powai Branch'}</p>
-            </div>
+            {bank.accountNumber ? (
+              <div className="font-mono text-xs bg-[var(--app-glass-bg)] p-3 rounded-lg border border-[var(--app-glass-border)] space-y-0.5">
+                <p>Bank: {bank.bankName || '—'}</p>
+                <p>A/C: {bank.accountNumber}</p>
+                <p>IFSC: {bank.ifscCode || '—'}</p>
+                <p>Branch: {bank.branchName || 'Powai Branch'}</p>
+              </div>
+            ) : (
+              <div className="text-xs bg-[var(--app-glass-bg)] p-3 rounded-lg border border-[var(--app-glass-border)] text-[var(--app-text-muted)]">
+                Bank remittance details not yet configured in Settings → Bank Details.
+              </div>
+            )}
             <p className="text-[0.6875rem] italic pt-1">
               Amount in words: <strong className="text-[var(--app-text-secondary)]">{numberToWordsINR(invoice.grandTotalMinor)}</strong>
             </p>

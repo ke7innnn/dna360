@@ -15,6 +15,10 @@ import { StatusPill } from '@/components/app/ui/badge'
 import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from '@/components/app/ui/select'
 import ClientProgramDrawer from '@/components/app/trainers/ClientProgramDrawer'
 import LogSessionModal from '@/components/app/trainers/LogSessionModal'
+import { useAuth } from '@/context/AuthContext'
+import { useRealtimeSync } from '@/hooks/useRealtimeSync'
+import { getPendingConfig } from '@/lib/settings'
+import { toLocalDateStr } from '@/lib/dates'
 import {
   SEEDED_TRAINERS,
   getTrainerClients,
@@ -27,44 +31,113 @@ import type { PTClient, PTAppointment } from '@/types/trainer'
 import { cn } from '@/lib/utils'
 
 export default function TrainerWorkspacePage() {
-  const [selectedTrainerId, setSelectedTrainerId] = useState('usr_tr_head_01')
+  const { user } = useAuth()
+  const roleSlug = (user?.role?.slug || '').toLowerCase()
+  const isManager = ['owner_admin', 'owner', 'head_trainer'].includes(roleSlug)
+  const [selectedTrainerId, setSelectedTrainerId] = useState(user?.id || 'usr_staff_03')
   const [clients, setClients] = useState<PTClient[]>([])
   const [appointments, setAppointments] = useState<PTAppointment[]>([])
-  const [remoteLogsCount, setRemoteLogsCount] = useState<number | null>(null)
+  const [remoteLogs, setRemoteLogs] = useState<any[]>([])
 
   const [selectedClient, setSelectedClient] = useState<PTClient | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [logModalOpen, setLogModalOpen] = useState(false)
   const [logModalClient, setLogModalClient] = useState<PTClient | null>(null)
 
-  const refreshData = () => {
-    setClients(getTrainerClients(selectedTrainerId))
-    setAppointments(getTrainerAppointments(selectedTrainerId))
-    fetch(`/api/pt-ledger?trainerId=${encodeURIComponent(selectedTrainerId)}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (Array.isArray(data?.logs)) {
-          setRemoteLogsCount(data.logs.length)
-        }
-      })
-      .catch(() => null)
-  }
+  useEffect(() => {
+    if (!isManager && user?.id && selectedTrainerId !== user.id) {
+      setSelectedTrainerId(user.id)
+    }
+  }, [isManager, user?.id, selectedTrainerId])
+
+  const effectiveTrainerId = isManager ? selectedTrainerId : (user?.id || selectedTrainerId)
+
+  const refreshData = React.useCallback(async () => {
+    setClients(getTrainerClients(effectiveTrainerId))
+    const localApps = getTrainerAppointments(effectiveTrainerId)
+
+    try {
+      const [clientsRes, logsRes, classesRes] = await Promise.all([
+        fetch('/api/training/trainer/clients').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(`/api/pt-ledger?trainerId=${encodeURIComponent(effectiveTrainerId)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch('/api/classes').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      ])
+
+      if (Array.isArray(clientsRes?.clients)) {
+        const mappedClients: PTClient[] = clientsRes.clients.map((c: any) => ({
+          id: c.memberId,
+          name: c.memberName,
+          phone: c.phone || '',
+          email: null,
+          memberCode: c.memberCode || '',
+          planName: c.programName || 'Personal Training',
+          ptSessionsRemaining: c.ptSessionsRemaining ?? 0,
+          ptSessionsTotal: c.ptSessionsTotal ?? 0,
+          ptTier: 'premium',
+          primaryGoal: c.coachingMode === 'TRAINER_LED' ? 'Trainer-Led Split' : 'Self-Coached',
+          currentWeightKg: 0,
+          targetWeightKg: 0,
+          bodyFatPct: 0,
+          lastSessionDate: c.lastLoggedSessionDate ? String(c.lastLoggedSessionDate).slice(0, 10) : undefined,
+          consentComplete: true,
+        }))
+        setClients(mappedClients)
+      }
+
+      if (Array.isArray(logsRes?.logs)) {
+        setRemoteLogs(logsRes.logs)
+      }
+
+      const todayStr = toLocalDateStr()
+      if (Array.isArray(classesRes?.sessions)) {
+        const coachClasses: PTAppointment[] = classesRes.sessions
+          .filter((s: any) => s.date === todayStr)
+          .map((s: any) => ({
+            id: s.id,
+            clientId: s.id,
+            clientName: `${s.title} (${s.bookedCount}/${s.capacity})`,
+            clientPhone: s.location || 'Studio Floor',
+            trainerId: effectiveTrainerId,
+            trainerName: s.trainerName,
+            date: s.date,
+            startTime: s.startTime,
+            endTime: s.endTime,
+            type: 'pt_session',
+            status: 'scheduled',
+          }))
+        setAppointments(coachClasses.length > 0 ? coachClasses : localApps)
+      } else {
+        setAppointments(localApps)
+      }
+    } catch {
+      setAppointments(localApps)
+    }
+  }, [effectiveTrainerId])
 
   useEffect(() => {
     refreshData()
+  }, [refreshData])
 
-    const handleUpdate = () => refreshData()
-    window.addEventListener('dna360_trainers_updated', handleUpdate)
-    return () => window.removeEventListener('dna360_trainers_updated', handleUpdate)
-  }, [selectedTrainerId])
+  useRealtimeSync({
+    tables: ['PTSessionLog', 'ClassSession', 'ClassBooking', 'Member', 'Membership'],
+    onSync: refreshData,
+    localEvents: ['dna360_pt_sessions_updated', 'dna360_members_updated', 'dna360_classes_updated'],
+    channelKey: `trainer_schedule_${effectiveTrainerId}`,
+  })
 
-  const selectedTrainer = SEEDED_TRAINERS.find((t) => t.id === selectedTrainerId) || SEEDED_TRAINERS[0]
-  const localCompletedSessions = getStoredPTSessions().filter(
-    (s) => s.trainerId === selectedTrainerId || (selectedTrainerId === 'usr_tr_head_01' && s.trainerId === 'usr_trainer_01')
-  )
-  const deliveredSessionsCount = Math.max(localCompletedSessions.length, remoteLogsCount ?? 0)
-  const commissions = getCommissionLedger(selectedTrainerId)
-  const totalCommissionMinor = commissions.reduce((acc, c) => acc + c.amountMinor, 0)
+  const selectedTrainer =
+    SEEDED_TRAINERS.find((t) => t.id === effectiveTrainerId) ||
+    (user ? { id: user.id, name: user.name, role: user.designation || 'Trainer' } : SEEDED_TRAINERS[0])
+  const deliveredSessionsCount = remoteLogs.length > 0 ? remoteLogs.length : getStoredPTSessions().filter((s) => s.trainerId === effectiveTrainerId).length
+  const pendingCfg = getPendingConfig()
+  const perSessionCommMinor = pendingCfg.pt_commission_basis
+    ? Math.round((169900 * pendingCfg.pt_commission_pct) / 100)
+    : 0
+  const localComms = getCommissionLedger(effectiveTrainerId)
+  const totalCommissionMinor =
+    remoteLogs.length > 0
+      ? remoteLogs.length * perSessionCommMinor
+      : localComms.reduce((acc, c) => acc + c.amountMinor, 0)
   const remainingTotalSessions = clients.reduce((acc, c) => acc + c.ptSessionsRemaining, 0)
 
   const clientColumns: DataTableColumn<PTClient>[] = [
@@ -110,7 +183,13 @@ export default function TrainerWorkspacePage() {
           <div className="w-full h-1.5 rounded-full bg-[var(--app-glass-bg)] overflow-hidden border border-[var(--app-glass-border)]">
             <div
               className="h-full rounded-full bg-gradient-to-r from-[var(--aurora-1)] to-[var(--aurora-2)]"
-              style={{ width: `${(row.ptSessionsRemaining / row.ptSessionsTotal) * 100}%` }}
+              style={{
+                width: `${
+                  row.ptSessionsTotal > 0
+                    ? Math.min(100, (row.ptSessionsRemaining / row.ptSessionsTotal) * 100)
+                    : 0
+                }%`,
+              }}
             />
           </div>
         </div>
@@ -122,8 +201,12 @@ export default function TrainerWorkspacePage() {
       sortable: true,
       cell: (_, row) => (
         <div className="text-xs font-mono">
-          <span className="font-bold text-[var(--app-text-primary)] block">{row.currentWeightKg} kg</span>
-          <span className="text-[0.6875rem] text-[var(--app-success)]">{row.bodyFatPct}% Body Fat</span>
+          <span className="font-bold text-[var(--app-text-primary)] block">
+            {row.currentWeightKg > 0 ? `${row.currentWeightKg} kg` : '—'}
+          </span>
+          <span className="text-[0.6875rem] text-[var(--app-success)]">
+            {row.bodyFatPct > 0 ? `${row.bodyFatPct}% Body Fat` : 'Open sheet'}
+          </span>
         </div>
       ),
     },
@@ -185,18 +268,20 @@ export default function TrainerWorkspacePage() {
 
         {/* Trainer Selector & Commission Link */}
         <div className="flex flex-wrap items-center gap-2">
-          <div className="w-full sm:w-56">
-            <Select value={selectedTrainerId} onValueChange={setSelectedTrainerId}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {SEEDED_TRAINERS.map((t) => (
-                  <SelectItem key={t.id} value={t.id}>
-                    {t.name} ({t.role.split('&')[0]})
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          {isManager && (
+            <div className="w-full sm:w-56">
+              <Select value={effectiveTrainerId} onValueChange={setSelectedTrainerId}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {SEEDED_TRAINERS.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.name} ({t.role.split('&')[0]})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
 
           <Link href="/trainers/commission">
             <Button variant="secondary" size="sm" icon={<IndianRupee className="w-3.5 h-3.5" />}>
@@ -302,7 +387,7 @@ export default function TrainerWorkspacePage() {
           data={clients}
           status="success"
           page={1}
-          pageSize={clients.length}
+          pageSize={Math.max(10, clients.length)}
           total={clients.length}
           onRowClick={(row) => {
             setSelectedClient(row)

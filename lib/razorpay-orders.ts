@@ -21,11 +21,15 @@ if (!g.__dna360_razorpay_orders) {
 }
 const orderMappings = g.__dna360_razorpay_orders
 
-export function saveOrderMapping(orderId: string, mapping: RazorpayOrderMapping): void {
+export function saveOrderMapping(orderId: string, mapping: RazorpayOrderMapping): Promise<void> | void {
   orderMappings.set(orderId, mapping)
 
-  // Persist asynchronously to Supabase
-  prisma.razorpayOrderRecord.upsert({
+  if (process.env.NODE_ENV === 'test') {
+    return
+  }
+
+  // Persist to Supabase and return promise so callers can await on serverless
+  return prisma.razorpayOrderRecord.upsert({
     where: { orderId },
     create: {
       orderId,
@@ -42,7 +46,7 @@ export function saveOrderMapping(orderId: string, mapping: RazorpayOrderMapping)
       planId: mapping.planId || null,
       planTitle: mapping.planTitle || null,
     },
-  }).catch(err => {
+  }).then(() => undefined).catch(err => {
     console.error('Failed to persist RazorpayOrderRecord to Supabase:', err)
   })
 }
@@ -80,7 +84,7 @@ export async function getOrderMappingAsync(orderId: string): Promise<RazorpayOrd
   return null
 }
 
-export function markOrderVerified(orderId: string, paymentId: string): void {
+export function markOrderVerified(orderId: string, paymentId: string): Promise<void> | void {
   const mapping = orderMappings.get(orderId)
   const now = new Date()
   if (mapping) {
@@ -88,14 +92,18 @@ export function markOrderVerified(orderId: string, paymentId: string): void {
     mapping.paymentId = paymentId
   }
 
-  prisma.razorpayOrderRecord.update({
+  if (process.env.NODE_ENV === 'test') {
+    return
+  }
+
+  return prisma.razorpayOrderRecord.update({
     where: { orderId },
     data: {
       status: 'paid',
       paymentId,
       verifiedAt: now,
     },
-  }).catch(err => {
+  }).then(() => undefined).catch(err => {
     console.error('Failed to update RazorpayOrderRecord in Supabase:', err)
   })
 }

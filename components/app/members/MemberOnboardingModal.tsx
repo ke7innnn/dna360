@@ -201,7 +201,7 @@ export default function MemberOnboardingModal({
     setError(null)
     setLoading(true)
     try {
-      const { buildLineItem } = await import('@/lib/billing')
+      const { buildLineItem, issueInvoice } = await import('@/lib/billing')
       const lineItem = buildLineItem({
         productId: selectedPlan.id,
         description: selectedPlan.name,
@@ -212,21 +212,26 @@ export default function MemberOnboardingModal({
         taxRate: 0.05,
       })
 
+      const pendingInv = issueInvoice({
+        memberId: `mem_onb_${Date.now()}`,
+        memberName: `${firstName.trim()} ${lastName.trim()}`,
+        memberPhone: phone.trim(),
+        memberEmail: email.trim() || undefined,
+        items: [lineItem],
+        payments: [],
+        salesRepId: 'usr_fc_01',
+        salesRepName: salesRep || 'Front Desk',
+        notes: `New Onboarding Razorpay Checkout: ${selectedPlan.name}`,
+        createdBy: { id: 'usr_staff', name: salesRep || 'Front Desk', role: 'Staff' },
+      })
+
       const res = await fetch('/api/razorpay/create-order', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          amountMinor: netInclusiveMinor,
-          invoiceData: {
-            grandTotalMinor: netInclusiveMinor,
-            items: [lineItem],
-          },
+          invoiceId: pendingInv.id,
+          invoiceData: pendingInv,
           receipt: `rcpt_onb_${Date.now()}`,
-          notes: {
-            memberName: `${firstName.trim()} ${lastName.trim()}`,
-            planName: selectedPlan.name,
-            phone: phone.trim(),
-          },
         }),
       })
 
@@ -246,18 +251,23 @@ export default function MemberOnboardingModal({
           contact: phone.trim() || undefined,
         },
         onSuccess: async (paymentData) => {
-          try {
-            await fetch('/api/razorpay/verify-payment', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                orderId: paymentData.razorpay_order_id,
-                paymentId: paymentData.razorpay_payment_id,
-                signature: paymentData.razorpay_signature,
-              }),
+          const vRes = await fetch('/api/razorpay/verify-payment', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              orderId: paymentData.razorpay_order_id,
+              paymentId: paymentData.razorpay_payment_id,
+              signature: paymentData.razorpay_signature,
+            }),
+          })
+          const vData = await vRes.json().catch(() => ({}))
+          if (!vRes.ok || !vData.verified) {
+            setLoading(false)
+            setError(vData?.error || 'Payment verification failed.')
+            toast.error('Payment Verification Failed', {
+              description: vData?.error || 'Could not confirm Razorpay payment.',
             })
-          } catch (vErr) {
-            console.warn('Payment verification notice:', vErr)
+            return
           }
           executeCompleteOnboarding(paymentData.razorpay_payment_id, 'UPI')
           toast.success('Razorpay Payment Verified', {

@@ -58,7 +58,34 @@ export async function GET(req: NextRequest) {
       )
     }
 
-    const members = getStoredMembers()
+    let members = getStoredMembers()
+    if (process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
+      try {
+        const { prisma } = await import('@/lib/prisma')
+        const dbMembers = await prisma.member.findMany({
+          include: { memberships: { where: { status: 'active' } } },
+          orderBy: { name: 'asc' },
+          take: 5000,
+        })
+        members = dbMembers.map(m => ({
+          id: m.id,
+          member_code: m.memberCode,
+          name: m.name,
+          phone: m.phone,
+          email: m.email,
+          gender: m.gender,
+          status: m.blacklisted ? 'blacklisted' : m.status,
+          joined_date: m.joinedDate,
+          total_check_ins: m.totalCheckIns || 0,
+          active_memberships: m.memberships.map(ms => ({
+            product_name: ms.productName,
+            expiry_date: ms.expiryDate,
+          })),
+        })) as any
+      } catch {
+        // fallback
+      }
+    }
 
     // Write mandatory audit log with actor, role, IP, row count (§5.4)
     logAuditEvent({

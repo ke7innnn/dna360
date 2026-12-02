@@ -13,6 +13,7 @@ import FreezeMemberModal from '@/components/app/members/FreezeMemberModal'
 import RenewMemberModal from '@/components/app/members/RenewMemberModal'
 import WhatsAppComposeModal from '@/components/app/whatsapp/WhatsAppComposeModal'
 import { useAuth } from '@/context/AuthContext'
+import { useRealtimeSync } from '@/hooks/useRealtimeSync'
 import { getMembers } from '@/lib/members'
 import { getInitials } from '@/lib/utils'
 import { logAuditEvent } from '@/lib/audit'
@@ -22,9 +23,18 @@ import { cn } from '@/lib/utils'
 
 export default function MembersPage() {
   const { user, can } = useAuth()
+  const [allMembersBase, setAllMembersBase] = useState<Member[]>(() => getMembers())
   const [members, setMembers] = useState<Member[]>(() => getMembers())
   const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'grace_period' | 'expiring_soon' | 'inactive' | 'at_risk'>('all')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'grace_period' | 'expiring_soon' | 'inactive' | 'at_risk'>(() => {
+    if (typeof window !== 'undefined') {
+      const f = new URLSearchParams(window.location.search).get('filter')
+      if (f === 'expiring_soon' || f === 'active' || f === 'grace_period' || f === 'inactive' || f === 'at_risk') {
+        return f
+      }
+    }
+    return 'all'
+  })
   const [selectedMember, setSelectedMember] = useState<Member | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [onboardingOpen, setOnboardingOpen] = useState(false)
@@ -73,24 +83,27 @@ export default function MembersPage() {
     return list
   }
 
-  const refreshMembers = async () => {
+  const refreshMembers = React.useCallback(async () => {
     const localList = getMembers()
+    setAllMembersBase(localList)
     setMembers(applyMemberFilters(localList))
     setSelectedMember((prev) => (prev ? localList.find((m) => m.id === prev.id) || prev : null))
 
     if (typeof window !== 'undefined') {
       try {
-        const res = await fetch('/api/members')
+        const res = await fetch('/api/members?limit=250')
         if (res.ok) {
           const data = await res.json()
           if (data.members && Array.isArray(data.members) && data.members.length > 0) {
             const dbMap = new Map<string, any>()
+            const seenIds = new Set<string>()
             data.members.forEach((dbm: any) => {
               dbMap.set(dbm.id, dbm)
               if (dbm.memberCode) dbMap.set(dbm.memberCode, dbm)
             })
 
             const mergedList = localList.map((localM) => {
+              seenIds.add(localM.id)
               const dbm = dbMap.get(localM.id) || dbMap.get(localM.member_code)
               if (!dbm) return localM
               return {
@@ -112,9 +125,21 @@ export default function MembersPage() {
                   dbm.adjustmentCreditsRemaining ?? localM.adjustment_credits_remaining,
                 lifetime_value: dbm.lifetimeValue ?? localM.lifetime_value,
                 special_inclusions: dbm.specialInclusions ?? localM.special_inclusions,
+                active_memberships:
+                  Array.isArray(dbm.active_memberships) && dbm.active_memberships.length > 0
+                    ? dbm.active_memberships
+                    : localM.active_memberships,
               }
             })
 
+            // Include newly onboarded remote-only members from Supabase
+            for (const dbm of data.members) {
+              if (!seenIds.has(dbm.id)) {
+                mergedList.unshift(dbm)
+              }
+            }
+
+            setAllMembersBase(mergedList)
             setMembers(applyMemberFilters(mergedList))
             setSelectedMember((prev) =>
               prev ? mergedList.find((m) => m.id === prev.id) || prev : null
@@ -125,11 +150,18 @@ export default function MembersPage() {
         // Fallback to local members when offline
       }
     }
-  }
+  }, [search, statusFilter, isTrainerScoped, user?.assignedClientIds])
 
   useEffect(() => {
     refreshMembers()
-  }, [search, statusFilter])
+  }, [refreshMembers])
+
+  useRealtimeSync({
+    tables: ['Member', 'Membership', 'BodyMetric'],
+    onSync: refreshMembers,
+    localEvents: ['dna360_members_updated'],
+    channelKey: 'admin_members_dir',
+  })
 
   const handleExportCsv = () => {
     if (!can('members.export') && user?.role.slug.toUpperCase() !== 'OWNER') {
@@ -169,11 +201,9 @@ export default function MembersPage() {
     toast.success('Members directory exported to CSV')
   }
 
-  // Dynamic count summaries from canonical members list
-  const allMembers = useMemo(() => getMembers(), [])
-  const activeCount = allMembers.filter((m) => m.status === 'active').length
-  const expiringCount = allMembers.filter((m) => m.status === 'expiring_soon').length
-  const atRiskCount = allMembers.filter((m) => m.status === 'grace_period' || m.status === 'inactive').length
+  const activeCount = allMembersBase.filter((m) => m.status === 'active').length
+  const expiringCount = allMembersBase.filter((m) => m.status === 'expiring_soon').length
+  const atRiskCount = allMembersBase.filter((m) => m.status === 'grace_period' || m.status === 'inactive').length
 
   const paginatedMembers = members.slice((page - 1) * pageSize, page * pageSize)
   const totalPages = Math.ceil(members.length / pageSize)
@@ -464,6 +494,7 @@ export default function MembersPage() {
         open={drawerOpen}
         onOpenChange={setDrawerOpen}
         member={selectedMember}
+        onMemberUpdated={refreshMembers}
         onRenew={(m) => {
           setDrawerOpen(false)
           setRenewMember(m)

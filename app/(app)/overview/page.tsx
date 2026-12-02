@@ -19,6 +19,7 @@ import TodayPendingFollowups from '@/components/app/overview/TodayPendingFollowu
 import TargetAchievementChart from '@/components/app/analytics/TargetAchievementChart'
 import CreateInvoiceModal from '@/components/app/billing/CreateInvoiceModal'
 import { useAuth } from '@/context/AuthContext'
+import { useRealtimeSync } from '@/hooks/useRealtimeSync'
 import { getSystemMetrics } from '@/lib/metrics'
 import { getStoredMembers } from '@/lib/members'
 import { getAccessLogs, syncAccessLogsFromRemote } from '@/lib/attendance'
@@ -36,21 +37,23 @@ export default function FloorOverviewPage() {
   const [metrics, setMetrics] = useState(getSystemMetrics())
   const [livePtDoneToday, setLivePtDoneToday] = useState(0)
   const [liveClassFillRate, setLiveClassFillRate] = useState(0)
+  const [remoteMembers, setRemoteMembers] = useState<any[]>([])
+  const [remoteInvoices, setRemoteInvoices] = useState<any[]>([])
   const [refreshTick, setRefreshTick] = useState(0)
 
-  useEffect(() => {
-    const handleSync = () => {
-      setMetrics(getSystemMetrics())
-      setRefreshTick((t) => t + 1)
-    }
-    syncAccessLogsFromRemote().then(handleSync).catch(() => {})
-    window.addEventListener('dna360_members_updated', handleSync)
-    window.addEventListener('dna360_access_logs_updated', handleSync)
-    window.addEventListener('dna360_attendance_updated', handleSync)
-    window.addEventListener('dna360_frontdesk_updated', handleSync)
-    window.addEventListener('storage', handleSync)
+  const syncOverviewRemote = React.useCallback(() => {
+    setMetrics(getSystemMetrics())
+    setRefreshTick((t) => t + 1)
+    syncAccessLogsFromRemote().catch(() => {})
 
-    // Hydrate live class occupancy and PT logs from Supabase
+    fetch('/api/members?includeInvoices=true&limit=300')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.members)) setRemoteMembers(data.members)
+        if (Array.isArray(data?.invoices)) setRemoteInvoices(data.invoices)
+      })
+      .catch(() => {})
+
     fetch('/api/classes')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -74,35 +77,44 @@ export default function FloorOverviewPage() {
         }
       })
       .catch(() => {})
-
-    return () => {
-      window.removeEventListener('dna360_members_updated', handleSync)
-      window.removeEventListener('dna360_access_logs_updated', handleSync)
-      window.removeEventListener('dna360_attendance_updated', handleSync)
-      window.removeEventListener('dna360_frontdesk_updated', handleSync)
-      window.removeEventListener('storage', handleSync)
-    }
   }, [])
+
+  useEffect(() => {
+    syncOverviewRemote()
+  }, [syncOverviewRemote])
+
+  useRealtimeSync({
+    tables: ['Member', 'Membership', 'Invoice', 'Payment', 'PTSessionLog', 'ClassBooking', 'AccessLog'],
+    onSync: syncOverviewRemote,
+    localEvents: [
+      'dna360_members_updated',
+      'dna360_access_logs_updated',
+      'dna360_attendance_updated',
+      'dna360_frontdesk_updated',
+      'dna360_invoices_updated',
+    ],
+    channelKey: 'admin_overview',
+  })
 
   // Live computed operational & financial figures (zero dummy values)
   const liveOverviewStats = React.useMemo(() => {
     const todayStr = new Date().toISOString().slice(0, 10)
-    const members = getStoredMembers()
+    const members = remoteMembers.length > 0 ? remoteMembers : getStoredMembers()
     const logs = getAccessLogs()
-    const invoices = getStoredInvoices()
+    const invoices = remoteInvoices.length > 0 ? remoteInvoices : getStoredInvoices()
     const posSales = getStoredPosSales()
     const revMix = getRevenueMix()
 
     // 1. Birthdays today (exact DOB month & day match)
     const todayBirthdays = getTodaysBirthdays(members)
 
-    // 2. Today's Collection (Invoices issued today + POS sales today)
+    // 2. Today's Collection (POS sales create TaxInvoices directly, so do not double-count invoices + POS)
     const todaysInvoices = invoices.filter((inv) => inv.issueDate === todayStr && inv.status !== 'void')
     const todaysInvoicePaidMinor = todaysInvoices.reduce((acc, inv) => acc + (inv.paidAmountMinor || 0), 0)
     const todaysPosMinor = posSales
       .filter((s) => s.timestamp.startsWith(todayStr))
       .reduce((acc, s) => acc + (s.totalMinor || 0), 0)
-    const todayCollectionMinor = todaysInvoicePaidMinor + todaysPosMinor
+    const todayCollectionMinor = todaysInvoicePaidMinor > 0 ? todaysInvoicePaidMinor : todaysPosMinor
 
     // 3. Upcoming Renewals (Expiring Soon + Grace Period members)
     const upcomingRenewalMembers = members.filter(
@@ -156,7 +168,7 @@ export default function FloorOverviewPage() {
 
     const activePtClientsCount = members.filter((m) =>
       m.active_memberships?.some(
-        (ms) =>
+        (ms: any) =>
           ms.product_category === 'personal_training' ||
           (ms.sessions_total && ms.sessions_total > 0 && (ms.sessions_remaining ?? 0) > 0)
       )
@@ -228,7 +240,7 @@ export default function FloorOverviewPage() {
       activePtClientsCount,
       staffCount: SEEDED_USERS.filter((u) => u.type === 'STAFF').length,
     }
-  }, [metrics, refreshTick])
+  }, [metrics, refreshTick, remoteMembers, remoteInvoices])
 
   const attentionTotal =
     liveOverviewStats.expiringThisWeekCount +
@@ -255,15 +267,7 @@ export default function FloorOverviewPage() {
   const [createInvoiceOpen, setCreateInvoiceOpen] = useState(false)
   const [selectedMemberIdForInvoice, setSelectedMemberIdForInvoice] = useState<string | undefined>(undefined)
 
-  if (isMember) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#05070E]">
-        <div className="w-7 h-7 border-2 border-[#38BDF8] border-t-transparent rounded-full animate-spin" />
-      </div>
-    )
-  }
-
-  // Live timestamp formatting (1s real-time tick)
+  // Live timestamp formatting (1s real-time tick) — MUST run unconditionally before early return
   useEffect(() => {
     const updateTime = () => {
       const now = new Date()
@@ -337,6 +341,14 @@ export default function FloorOverviewPage() {
     ghostHeight: Math.round((liveOverviewStats.lastWeek[i] / weekMax) * 90),
     fillHeight: Math.round((liveOverviewStats.thisWeek[i] / weekMax) * 90),
   }))
+
+  if (isMember) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#05070E]">
+        <div className="w-7 h-7 border-2 border-[#38BDF8] border-t-transparent rounded-full animate-spin" />
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-4 max-w-[1340px] mx-auto pb-14">

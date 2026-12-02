@@ -26,22 +26,34 @@ export default function EmergencyModal({
   const [confirmPhrase, setConfirmPhrase] = useState('')
   const [loading, setLoading] = useState(false)
 
-  const handleToggle = (e: React.FormEvent) => {
+  const handleToggle = async (e: React.FormEvent) => {
     e.preventDefault()
     setLoading(true)
 
-    if (isUnlocked) {
-      resetEmergencyGates(branchId)
-      toast.success('Emergency mode cleared. Turnstiles locked and online.')
-    } else {
-      triggerEmergencyEvacuation(branchId)
-      toast.error('EMERGENCY EVACUATION ACTIVATED: All turnstiles unlocked.')
-    }
+    try {
+      await fetch('/api/essl', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: isUnlocked ? 'LOCK_ALL' : 'UNLOCK_ALL',
+          branchId,
+        }),
+      }).catch(() => null)
 
-    setLoading(false)
-    setConfirmPhrase('')
-    if (onTriggered) onTriggered()
-    onOpenChange(false)
+      if (isUnlocked) {
+        resetEmergencyGates(branchId)
+        toast.success('Emergency mode cleared. Turnstiles locked and online.')
+      } else {
+        triggerEmergencyEvacuation(branchId)
+        toast.error('EMERGENCY EVACUATION ACTIVATED: All turnstiles unlocked.')
+      }
+    } finally {
+      setLoading(false)
+      setConfirmPhrase('')
+      if (onTriggered) onTriggered()
+      if (onUpdated) onUpdated()
+      onOpenChange(false)
+    }
   }
 
   return (

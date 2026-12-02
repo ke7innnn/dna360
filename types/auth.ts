@@ -74,6 +74,7 @@ export interface AuthUser {
   branches: Branch[]
   status: 'active' | 'suspended' | 'invited' | 'inactive'
   membershipStatus?: MembershipStatus // For members (ACTIVE | FROZEN | EXPIRED)
+  member_code?: string
   lastLoginAt?: string
   /**
    * First-class revenue visibility flag.

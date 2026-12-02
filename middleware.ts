@@ -37,7 +37,6 @@ const PUBLIC_EXACT_PATHS = new Set([
 
 const PUBLIC_PATH_PREFIXES = [
   '/services/',
-  '/trainers/',
   '/_next/',
   '/images/',
   '/assets/',
@@ -55,6 +54,13 @@ const PUBLIC_PATH_PREFIXES = [
  */
 function isPublicPath(pathname: string): boolean {
   if (PUBLIC_EXACT_PATHS.has(pathname)) return true
+  if (
+    pathname.startsWith('/trainers/') &&
+    !pathname.startsWith('/trainers/commission') &&
+    !pathname.startsWith('/trainers/clients')
+  ) {
+    return true
+  }
   for (const prefix of PUBLIC_PATH_PREFIXES) {
     if (pathname.startsWith(prefix)) return true
   }

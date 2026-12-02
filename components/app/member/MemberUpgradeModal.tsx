@@ -23,14 +23,20 @@ export default function MemberUpgradeModal({
 }) {
   const { user } = useAuth()
 
-  // Real plans from the official catalog
+  // Real plans + PT + Pilates packs from the official catalog
   const availablePlans = useMemo<GymPlan[]>(() => {
     const plans = getStoredPlans()
-    // Present the flagship Annual packages
-    const annualPkg1 = plans.find((p) => p.id === 'plan_annual_pkg1') || plans[0]
-    const allActivities =
-      plans.find((p) => p.id === 'plan_annual_all_activities') || plans[1]
-    return [annualPkg1, allActivities].filter(Boolean) as GymPlan[]
+    const preferredIds = [
+      'plan_annual_pkg1',
+      'plan_annual_all_activities',
+      'plan_pt_tier1_12',
+      'plan_pt_premium_12',
+      'plan_pilates_36',
+    ]
+    const picked = preferredIds
+      .map((id) => plans.find((p) => p.id === id))
+      .filter((p): p is GymPlan => Boolean(p && p.isActive !== false))
+    return picked.length > 0 ? picked : plans.filter((p) => p.isActive !== false).slice(0, 5)
   }, [])
 
   const [selectedPlanId, setSelectedPlanId] = useState<string>(
@@ -71,6 +77,7 @@ export default function MemberUpgradeModal({
         prefill: {
           name: user?.name || 'Member',
           email: user?.email || '',
+          contact: user?.phone || '',
         },
         onSuccess: async (rzpRes) => {
           // 3. Strict server-side HMAC signature & amount verification
@@ -90,16 +97,20 @@ export default function MemberUpgradeModal({
               throw new Error(vData.error || 'Payment signature verification failed.')
             }
 
-            // 4. Update member plan only AFTER verification passes
-            renewOrUpgradePlan(
-              selectedPlan,
-              vData.amountMinor || data.amount,
-              user?.id,
-              rzpRes.razorpay_payment_id
-            )
+            // 4. Refresh local cache if seeded member exists locally (never throw for Supabase-only members)
+            try {
+              renewOrUpgradePlan(
+                selectedPlan,
+                vData.amountMinor || data.amount,
+                user?.id,
+                rzpRes.razorpay_payment_id
+              )
+            } catch {
+              // Real Supabase members already applied via verify-payment -> applyPlanPurchaseInDb
+            }
 
-            toast.success('Membership Upgraded!', {
-              description: `Payment confirmed via Razorpay (Ref: ${rzpRes.razorpay_payment_id})`,
+            toast.success('Membership & Package Activated!', {
+              description: `${selectedPlan.name} confirmed via Razorpay (Ref: ${rzpRes.razorpay_payment_id})`,
             })
             setLoading(false)
             if (onUpgraded) onUpgraded()

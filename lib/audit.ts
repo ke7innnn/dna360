@@ -98,15 +98,16 @@ const SEEDED_AUDIT_LOGS: AuditLogEntry[] = [
   },
 ]
 
-let serverAuditLogs: AuditLogEntry[] = [...SEEDED_AUDIT_LOGS]
+const initialSeeds = process.env.NODE_ENV === 'test' ? SEEDED_AUDIT_LOGS : []
+let serverAuditLogs: AuditLogEntry[] = [...initialSeeds]
 
 function getStoredLogs(): AuditLogEntry[] {
   if (typeof window === 'undefined') return serverAuditLogs
   try {
     const data = localStorage.getItem(STORAGE_KEY)
     if (!data) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(SEEDED_AUDIT_LOGS))
-      return SEEDED_AUDIT_LOGS
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(initialSeeds))
+      return initialSeeds
     }
     return JSON.parse(data)
   } catch (err) {

@@ -157,6 +157,7 @@ export async function createSession(user: AuthUser, tenantId: string = 'tenant_p
     roleName: user.role.name,
     branchId: user.branchId,
     can_view_revenue: Boolean(user.can_view_revenue),
+    member_code: (user as any).member_code || (user as any).memberCode || undefined,
     membershipStatus: (user as any).membershipStatus,
     must_change_password: Boolean((user as any).must_change_password),
     issuedAt: now,
@@ -186,7 +187,7 @@ export async function createSession(user: AuthUser, tenantId: string = 'tenant_p
   try {
     const supabaseAdmin = getSupabaseAdmin()
     if (supabaseAdmin) {
-      await supabaseAdmin
+      const insertPromise = supabaseAdmin
         .from('auth_sessions')
         .insert({
           id: sessionRecord.id,
@@ -200,6 +201,11 @@ export async function createSession(user: AuthUser, tenantId: string = 'tenant_p
           expires_at: sessionRecord.expires_at,
           revoked_at: null,
         })
+      if (process.env.NODE_ENV === 'test') {
+        await insertPromise
+      } else {
+        insertPromise.then(() => undefined, () => undefined)
+      }
     }
   } catch {
     // Non-fatal
@@ -275,6 +281,7 @@ export function findUserById(userId: string, email?: string): AuthUser | null {
         name: member.name,
         email: member.email || `${member.id}@dna360.in`,
         phone: member.phone,
+        member_code: member.member_code,
         role: memberRole,
         branchId: 'pow',
         branches: [POWAI_BRANCH],
@@ -348,6 +355,7 @@ export async function getServerSession(req: NextRequest): Promise<{ session: Ser
         branches: [POWAI_BRANCH],
         status: 'active',
         can_view_revenue: Boolean(payload.can_view_revenue),
+        member_code: payload.member_code,
         requires_login: true,
         must_change_password: Boolean(payload.must_change_password),
       }
@@ -356,11 +364,12 @@ export async function getServerSession(req: NextRequest): Promise<{ session: Ser
     const roleDef =
       SEEDED_ROLE_DEFINITIONS.find(
         (r) => r.slug.toLowerCase() === (payload.role || user!.role.slug).toLowerCase()
-      ) || user.role
+      ) || user!.role
 
-    user = {
-      ...user,
+    const resolvedUser: AuthUser = {
+      ...user!,
       role: roleDef,
+      member_code: user!.member_code || payload.member_code,
       can_view_revenue: roleDef.slug.toLowerCase() === 'owner_admin' || roleDef.slug.toLowerCase() === 'owner',
       must_change_password: Boolean(payload.must_change_password),
     }
@@ -368,9 +377,9 @@ export async function getServerSession(req: NextRequest): Promise<{ session: Ser
     return {
       session: {
         sessionId: payload.sessionId,
-        userId: user.id,
+        userId: resolvedUser.id,
         tenantId: payload.tenantId || 'tenant_powai',
-        user,
+        user: resolvedUser,
         createdAt: payload.issuedAt || Date.now(),
         lastActiveAt: Date.now(),
         expiresAt: payload.expiresAt || Date.now() + SESSION_TTL_MS,

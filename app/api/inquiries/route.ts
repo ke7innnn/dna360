@@ -59,15 +59,32 @@ export async function POST(req: NextRequest) {
       name,
       phone,
       email: body.email || '',
+      type: body.type || 'Website',
       source: body.source || 'Website',
       stage: body.stage || 'new',
-      interestType: body.interestType || body.interest || 'Annual Membership',
-      assignedTo: body.assignedTo || 'usr_sales_01',
-      assignedToName: body.assignedToName || 'Pallavi More',
+      status: body.status || body.stage || 'new',
+      goal: body.goal || body.interestType || body.interest || 'General Fitness',
+      interestType: body.interestType || body.goal || body.interest || 'Annual Membership',
+      expectedDealValueMinor: Number(body.expectedDealValueMinor || body.potentialValueMinor || 4350000),
+      assignedRepId: body.assignedRepId || body.assignedTo || 'usr_fc_01',
+      assignedRepName: body.assignedRepName || body.assignedToName || 'Front Desk',
+      assignedTo: body.assignedRepId || body.assignedTo || 'usr_fc_01',
+      assignedToName: body.assignedRepName || body.assignedToName || 'Front Desk',
       branchId: body.branchId || 'pow',
       branchName: body.branchName || 'Powai',
       notes: body.notes || (body.program ? `Interested in ${body.program}` : 'Submitted inquiry via portal'),
       nextFollowUpDate: body.nextFollowUpDate || tomorrowDate,
+      activityLog: Array.isArray(body.activityLog)
+        ? body.activityLog
+        : [
+            {
+              id: `act_${Date.now()}`,
+              timestamp: nowIso,
+              type: 'note',
+              text: body.notes || 'Initial inquiry recorded in Supabase CRM',
+              actor: body.assignedRepName || body.assignedToName || 'System',
+            },
+          ],
       followUpHistory: Array.isArray(body.followUpHistory)
         ? body.followUpHistory
         : [
@@ -75,7 +92,7 @@ export async function POST(req: NextRequest) {
               id: `fup_${Date.now()}`,
               date: nowIso,
               note: body.notes || 'Initial inquiry recorded in Supabase CRM',
-              loggedBy: body.assignedToName || 'System',
+              loggedBy: body.assignedRepName || body.assignedToName || 'System',
             },
           ],
       createdAt: body.createdAt || nowIso,

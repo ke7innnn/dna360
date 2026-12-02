@@ -28,6 +28,8 @@ import {
   getFloorOccupancy,
   syncAccessLogsFromRemote,
 } from '@/lib/attendance'
+import { getStoredMembers } from '@/lib/members'
+import { useRealtimeSync } from '@/hooks/useRealtimeSync'
 import { formatDateTime, getInitials } from '@/lib/utils'
 import type { AccessLogEntry, GateDevice, AccessDecision } from '@/types/attendance'
 import { toast } from '@/components/app/ui/toast'
@@ -79,7 +81,7 @@ export default function AttendancePage() {
     }
   }
 
-  const refreshData = () => {
+  const refreshData = React.useCallback(() => {
     const list = getAccessLogs({
       search,
       decision: decisionFilter,
@@ -87,19 +89,34 @@ export default function AttendancePage() {
     })
     setLogs(list)
     setGates(getStoredGates())
-  }
+    fetch('/api/essl')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.devices) && data.devices.length > 0) {
+          setGates((prev) =>
+            prev.map((g, idx) => ({
+              ...g,
+              status: data.devices[idx]?.status === 'offline' ? 'offline' : g.status,
+            }))
+          )
+        }
+      })
+      .catch(() => null)
+  }, [search, decisionFilter, branchFilter])
 
   useEffect(() => {
     refreshData()
     syncAccessLogsFromRemote().then(() => refreshData())
-    const handleUpdate = () => refreshData()
-    window.addEventListener('dna360_attendance_updated', handleUpdate)
-    window.addEventListener('dna360_access_logs_updated', handleUpdate)
-    return () => {
-      window.removeEventListener('dna360_attendance_updated', handleUpdate)
-      window.removeEventListener('dna360_access_logs_updated', handleUpdate)
-    }
-  }, [search, decisionFilter, branchFilter])
+  }, [refreshData])
+
+  useRealtimeSync({
+    tables: ['AccessLog', 'Member'],
+    onSync: () => {
+      syncAccessLogsFromRemote().then(refreshData).catch(refreshData)
+    },
+    localEvents: ['dna360_attendance_updated', 'dna360_access_logs_updated'],
+    channelKey: 'attendance_monitor',
+  })
 
   const occupancy = getFloorOccupancy(branchFilter)
   const isEmergencyUnlocked = gates.some((g) => g.status === 'emergency_unlocked')
@@ -384,6 +401,8 @@ export default function AttendancePage() {
       <EmergencyModal
         open={emergencyModalOpen}
         onOpenChange={setEmergencyModalOpen}
+        isUnlocked={isEmergencyUnlocked}
+        branchId={branchFilter}
         onUpdated={refreshData}
       />
       <ManualOverrideModal
@@ -404,9 +423,9 @@ export default function AttendancePage() {
       <MemberQrModal
         isOpen={qrModalOpen}
         onClose={() => setQrModalOpen(false)}
-        memberCode="DNA-2025-0001"
-        memberName="Aarav Mehta"
-        planName="Annual Gym Package 1"
+        memberCode={lastScanResult?.member?.member_code || getStoredMembers()[0]?.member_code || ''}
+        memberName={lastScanResult?.member?.name || getStoredMembers()[0]?.name || 'Member'}
+        planName={lastScanResult?.member?.active_memberships?.[0]?.product_name || 'Studio Membership'}
         onSimulateScan={(code) => handleSimulateScan(code)}
       />
     </div>

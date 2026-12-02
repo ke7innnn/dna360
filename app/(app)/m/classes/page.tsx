@@ -5,15 +5,14 @@ import { Calendar, AlertCircle } from 'lucide-react'
 import { toast } from '@/components/app/ui/toast'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/context/AuthContext'
-import { resolveMember } from '@/lib/memberportal'
+import { useMemberPortalSync } from '@/hooks/useMemberPortalSync'
+import { useRealtimeSync } from '@/hooks/useRealtimeSync'
 import {
-  getSessions,
-  bookClassSession,
-  cancelClassBooking,
   isBookingWindowOpen,
   evaluateClassPackageEntitlement,
 } from '@/lib/classes'
 import type { ClassSession } from '@/types/class'
+import type { Member } from '@/types/member'
 import {
   toLocalDateStr,
   localDateOffset,
@@ -31,7 +30,65 @@ interface DayOption {
 
 export default function MemberClassesPage() {
   const { user } = useAuth()
-  const member = useMemo(() => resolveMember(user?.id || user?.name), [user?.id, user?.name])
+  const { profile, refresh: refreshProfile } = useMemberPortalSync()
+
+  // Construct authoritative Member-shaped entitlement object directly from live Supabase profile
+  const liveMember: Member | null = useMemo(() => {
+    if (!profile && !user?.id) return null
+    return {
+      id: profile?.memberId || user?.id || '',
+      member_code: profile?.memberCode || (user as any)?.member_code || '',
+      name: profile?.memberName || user?.name || 'Member',
+      first_name: (profile?.memberName || user?.name || '').split(' ')[0] || 'Member',
+      last_name: '',
+      phone: profile?.phone || user?.phone || '',
+      email: profile?.email || user?.email || null,
+      gender: 'other',
+      joined_date: profile?.joinedDate || '',
+      status: (profile?.blacklisted ? 'blacklisted' : profile?.status || 'active') as any,
+      blacklisted: Boolean(profile?.blacklisted),
+      attendance_streak: profile?.attendanceStreak ?? 0,
+      total_check_ins: profile?.totalVisits ?? 0,
+      special_inclusions: profile?.specialInclusions ? [profile.specialInclusions] : undefined,
+      adjustment_credits_remaining: profile?.adjustmentCreditsRemaining ?? 0,
+      active_memberships: (profile?.activePlans || []).map((p) => ({
+        id: p.id,
+        product_id: p.productId,
+        product_name: p.productName,
+        product_category: p.category as any,
+        category: p.category as any,
+        enrolment_date: p.activationDate || '',
+        activation_date: p.activationDate || '',
+        expiry_date: p.expiryDate || undefined,
+        amount_paid: p.amountPaid || 0,
+        discount_amount: 0,
+        discount_reason: null,
+        discount_approved_by: null,
+        tax_rate: 0.05,
+        status: 'active',
+        invoice_id: '',
+        invoice_number: '',
+        sales_rep_id: '',
+        sales_rep_name: '',
+        sessions_total: p.sessionsTotal ?? null,
+        sessions_consumed: null,
+        sessions_remaining: p.sessionsRemaining ?? null,
+        access_window: null,
+        void_reason: null,
+        voided_by: null,
+        voided_at: null,
+        transferred_from: null,
+        transferred_to: null,
+        transfer_fee_invoice_id: null,
+      })),
+      past_memberships: [],
+      fitness_metrics: [],
+      staff_notes: [],
+      tags: [],
+    } as unknown as Member
+  }, [profile, user?.id, user?.name, user?.phone, user?.email])
+
+  const member = liveMember
 
   // Rolling 7 days starting from today (in device local timezone)
   const days: DayOption[] = useMemo(() => {
@@ -57,182 +114,139 @@ export default function MemberClassesPage() {
   const [weekBookedDates, setWeekBookedDates] = useState<string[]>([])
   const [loading, setLoading] = useState(false)
 
-  // Clean up legacy dummy storage key from previous iterations
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.removeItem('dna360_member_classes')
-      } catch {}
-    }
-  }, [])
-
   const reloadSessions = useCallback(async () => {
-    // 1. Instant local render
-    const daySessions = getSessions({ date: selectedDateStr })
-    setSessions(daySessions)
+    if (typeof window === 'undefined') return
+    try {
+      const startStr = days[0]?.dateStr || selectedDateStr
+      const endStr = days[days.length - 1]?.dateStr || selectedDateStr
+      const memberIdParam = member?.id || user?.id || ''
+      const res = await fetch(
+        `/api/classes?startDate=${startStr}&endDate=${endStr}&memberId=${encodeURIComponent(memberIdParam)}`,
+        { cache: 'no-store' }
+      )
+      if (res.ok) {
+        const data = await res.json()
+        if (data.sessions && Array.isArray(data.sessions)) {
+          const allWeek: ClassSession[] = data.sessions
+          setSessions(allWeek.filter((s) => s.date === selectedDateStr))
 
-    // 2. Fetch authoritative state from central Supabase database across the 7-day rolling window
-    if (typeof window !== 'undefined') {
-      try {
-        const startStr = days[0]?.dateStr || selectedDateStr
-        const endStr = days[days.length - 1]?.dateStr || selectedDateStr
-        const res = await fetch(
-          `/api/classes?startDate=${startStr}&endDate=${endStr}&memberId=${member?.id || ''}`
-        )
-        if (res.ok) {
-          const data = await res.json()
-          if (data.sessions && Array.isArray(data.sessions)) {
-            const allWeek: ClassSession[] = data.sessions
-            setSessions(allWeek.filter((s) => s.date === selectedDateStr))
-
-            if (member) {
-              const bDates = new Set<string>()
-              for (const s of allWeek) {
-                if (
-                  s.bookings?.some(
-                    (b) =>
-                      b.memberId === member.id &&
-                      (b.status === 'confirmed' || b.status === 'waitlisted')
-                  )
-                ) {
-                  bDates.add(s.date)
-                }
+          if (memberIdParam) {
+            const bDates = new Set<string>()
+            for (const s of allWeek) {
+              if (
+                s.bookings?.some(
+                  (b) =>
+                    b.memberId === memberIdParam &&
+                    (b.status === 'confirmed' || b.status === 'waitlisted')
+                )
+              ) {
+                bDates.add(s.date)
               }
-              setWeekBookedDates(Array.from(bDates))
             }
+            setWeekBookedDates(Array.from(bDates))
           }
         }
-      } catch {
-        // Fallback to local state if offline
       }
+    } catch {
+      // keep existing UI if offline
     }
-  }, [selectedDateStr, member, days])
+  }, [selectedDateStr, member?.id, user?.id, days])
 
   useEffect(() => {
     reloadSessions()
-    const handleUpdate = () => reloadSessions()
-    window.addEventListener('dna360_sessions_updated', handleUpdate)
-    window.addEventListener('storage', handleUpdate)
-    return () => {
-      window.removeEventListener('dna360_sessions_updated', handleUpdate)
-      window.removeEventListener('storage', handleUpdate)
-    }
   }, [reloadSessions])
 
-  // Days with at least one active confirmed/waitlisted booking for the logged-in member
-  const daysWithBookings = useMemo(() => {
-    const bookedDates = new Set<string>(weekBookedDates)
-    if (!member) return bookedDates
-    const allSessions = getSessions()
-    for (const s of allSessions) {
-      if (
-        s.bookings.some(
-          (b) =>
-            b.memberId === member.id &&
-            (b.status === 'confirmed' || b.status === 'waitlisted')
-        )
-      ) {
-        bookedDates.add(s.date)
-      }
-    }
-    return bookedDates
-  }, [member, sessions, weekBookedDates])
+  useRealtimeSync({
+    tables: ['ClassSession', 'ClassBooking', 'Membership', 'Member'],
+    localEvents: ['dna360_sessions_updated', 'dna360_memberportal_updated'],
+    onSync: reloadSessions,
+    enabled: Boolean(user?.id),
+    channelKey: 'member_classes',
+  })
+
+  // Days with at least one active confirmed/waitlisted booking from Supabase
+  const daysWithBookings = useMemo(() => new Set<string>(weekBookedDates), [weekBookedDates])
 
   const handleBook = async (session: ClassSession) => {
-    if (!member) {
+    const memberId = member?.id || user?.id
+    if (!memberId) {
       toast.error('Please log in as a member to book a class.')
       return
     }
 
     setLoading(true)
-    // 1. Local cache update
-    const localRes = bookClassSession({
-      sessionId: session.id,
-      memberId: member.id,
-      source: 'member',
-    })
-
-    // 2. Authoritative sync to Supabase central database
-    let dbResData: any = null
     try {
       const apiRes = await fetch('/api/classes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           sessionId: session.id,
-          memberId: member.id,
+          memberId,
         }),
       })
-      dbResData = await apiRes.json()
-      if (!apiRes.ok && !localRes.success) {
-        setLoading(false)
+      const dbResData = await apiRes.json().catch(() => ({}))
+      if (!apiRes.ok) {
         toast.error('Booking failed', {
-          description: dbResData?.error || localRes.error || 'Unable to book session.',
+          description: dbResData?.error || 'Unable to book session.',
         })
         return
       }
-    } catch {
-      if (!localRes.success) {
-        setLoading(false)
-        toast.error('Booking failed', { description: localRes.error || 'Unable to book session.' })
-        return
+
+      const isWaitlisted = dbResData?.status === 'waitlisted' || dbResData?.isWaitlisted
+      const waitPos = dbResData?.booking?.waitlistPosition ?? 1
+
+      if (isWaitlisted) {
+        toast.info(`Added to waitlist for ${session.title}`, {
+          description: `Position #${waitPos}. You'll be auto-promoted if a spot opens up.`,
+        })
+      } else {
+        toast.success(`Booked ${session.title}!`, {
+          description: `${formatTime12h(session.startTime)} · ${session.studioName}`,
+        })
       }
+      await Promise.all([reloadSessions(), refreshProfile()])
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('dna360_sessions_updated'))
+      }
+    } catch {
+      toast.error('Booking failed', { description: 'Network error while booking class.' })
+    } finally {
+      setLoading(false)
     }
-
-    setLoading(false)
-    const isWaitlisted = dbResData?.isWaitlisted ?? localRes.isWaitlisted
-    const waitPos = dbResData?.booking?.waitlistPosition ?? localRes.booking?.waitlistPosition ?? 1
-
-    if (isWaitlisted) {
-      toast.info(`Added to waitlist for ${session.title}`, {
-        description: `Position #${waitPos}. You'll be auto-promoted if a spot opens up.`,
-      })
-    } else {
-      toast.success(`Booked ${session.title}!`, {
-        description: `${formatTime12h(session.startTime)} · ${session.studioName}`,
-      })
-    }
-    reloadSessions()
   }
 
   const handleCancel = async (session: ClassSession, bookingId: string) => {
-    if (!member) return
+    const memberId = member?.id || user?.id
+    if (!memberId) return
     setLoading(true)
-    const localRes = cancelClassBooking({
-      sessionId: session.id,
-      bookingId,
-      cancelledBy: { id: member.id, name: member.name, role: 'Member' },
-    })
-
-    // Central Supabase database cancellation sync
     try {
       const apiRes = await fetch('/api/classes', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           sessionId: session.id,
-          memberId: member.id,
+          memberId,
+          bookingId,
         }),
       })
-      if (!apiRes.ok && !localRes.success) {
-        const errData = await apiRes.json().catch(() => ({}))
-        setLoading(false)
+      const errData = await apiRes.json().catch(() => ({}))
+      if (!apiRes.ok) {
         toast.error('Cancellation failed', {
-          description: errData?.error || localRes.error || 'Cannot cancel booking.',
+          description: errData?.error || 'Cannot cancel booking.',
         })
         return
       }
-    } catch {
-      if (!localRes.success) {
-        setLoading(false)
-        toast.error('Cancellation failed', { description: localRes.error || 'Cannot cancel booking.' })
-        return
-      }
-    }
 
-    setLoading(false)
-    toast.info(`Cancelled booking for ${session.title}`)
-    reloadSessions()
+      toast.info(`Cancelled booking for ${session.title}`)
+      await Promise.all([reloadSessions(), refreshProfile()])
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('dna360_sessions_updated'))
+      }
+    } catch {
+      toast.error('Cancellation failed', { description: 'Network error while cancelling.' })
+    } finally {
+      setLoading(false)
+    }
   }
 
   return (
@@ -406,8 +420,14 @@ export default function MemberClassesPage() {
                       </button>
                     ) : !entitlement.allowed ? (
                       <button
-                        onClick={() => toast.error('Package Upgrade Required', { description: entitlement.reason })}
-                        className="member-bk opacity-60"
+                        onClick={() => {
+                          if (typeof window !== 'undefined') {
+                            window.dispatchEvent(new CustomEvent('dna:open-upgrade'))
+                          } else {
+                            toast.error('Package Upgrade Required', { description: entitlement.reason })
+                          }
+                        }}
+                        className="member-bk opacity-85 hover:opacity-100"
                       >
                         Upgrade
                       </button>

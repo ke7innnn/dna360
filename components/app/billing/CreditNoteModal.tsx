@@ -52,6 +52,7 @@ export default function CreditNoteModal({
         description: `Invoice status updated to void. Audit trail recorded.`,
       })
       if (onCreditNoteIssued) onCreditNoteIssued()
+      if (onIssued) onIssued()
       onOpenChange(false)
     } else {
       toast.error(res.error || 'Failed to void invoice')

@@ -31,7 +31,7 @@ function AppShellInner({
     )
   }
 
-  const activeRoleSlug = (user?.role?.slug as RoleName) || role || 'owner'
+  const activeRoleSlug = (user?.role?.slug as RoleName) || role || 'employee'
 
   return (
     <div className="min-h-screen overflow-x-hidden" data-surface="app">

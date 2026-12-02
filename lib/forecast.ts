@@ -21,12 +21,38 @@ export interface HorizonForecast {
 
 export function getRenewalForecast(): HorizonForecast[] {
   const members = getStoredMembers()
+  const now = Date.now()
 
-  const expiring30 = members.filter((m) => m.status === 'expiring_soon' || m.status === 'grace_period').length
-  const expiring60 = expiring30 + 45
-  const expiring90 = expiring60 + 58
+  const countExpiringWithinDays = (maxDays: number) =>
+    members.filter((m) => {
+      const exp = m.active_memberships?.[0]?.expiry_date
+      if (exp) {
+        const diff = Math.ceil((new Date(exp).getTime() - now) / 86400000)
+        return diff >= 0 && diff <= maxDays
+      }
+      return maxDays === 30 && (m.status === 'expiring_soon' || m.status === 'grace_period')
+    }).length
 
-  const avgPackagePriceMinor = 4350000 // ₹43,500
+  const expiring30 = Math.max(
+    members.filter((m) => m.status === 'expiring_soon' || m.status === 'grace_period').length,
+    countExpiringWithinDays(30)
+  )
+  const expiring60 = Math.max(expiring30, countExpiringWithinDays(60))
+  const expiring90 = Math.max(expiring60, countExpiringWithinDays(90))
+
+  const paidValues = members
+    .map((m) => m.active_memberships?.[0]?.amount_paid || 0)
+    .filter((v) => v > 0)
+  const avgPackagePriceMinor =
+    paidValues.length > 0
+      ? Math.round(paidValues.reduce((s, v) => s + v, 0) / paidValues.length)
+      : 4350000
+
+  const horizonMonthLabel = (offsetMonths: number) => {
+    const d = new Date()
+    d.setMonth(d.getMonth() + offsetMonths)
+    return d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
+  }
 
   const buildHorizon = (days: number, label: string, count: number): HorizonForecast => {
     const totalGross = count * avgPackagePriceMinor
@@ -53,8 +79,8 @@ export function getRenewalForecast(): HorizonForecast[] {
   }
 
   return [
-    buildHorizon(30, 'Next 30 Days (Sep 2026)', expiring30),
-    buildHorizon(60, 'Next 60 Days (Oct 2026)', expiring60),
-    buildHorizon(90, 'Next 90 Days (Nov 2026)', expiring90),
+    buildHorizon(30, `Next 30 Days (${horizonMonthLabel(1)})`, expiring30),
+    buildHorizon(60, `Next 60 Days (${horizonMonthLabel(2)})`, expiring60),
+    buildHorizon(90, `Next 90 Days (${horizonMonthLabel(3)})`, expiring90),
   ]
 }

@@ -187,7 +187,7 @@ export async function syncSettingsFromRemote(): Promise<void> {
       changed = true
     }
     if (cfg.essl_config) {
-      localStorage.setItem('dna360_essl_config', JSON.stringify(cfg.essl_config))
+      localStorage.setItem('dna360_essl_config_v2', JSON.stringify(cfg.essl_config))
       changed = true
     }
     if (changed) {

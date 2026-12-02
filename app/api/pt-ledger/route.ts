@@ -10,16 +10,49 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
+    const user = session.user
+    const roleSlug = (user.role?.slug || '').toUpperCase()
+    const isMember = user.type === 'MEMBER' || roleSlug === 'MEMBER'
+    const isTrainer = roleSlug === 'TRAINER' || roleSlug === 'GENERAL_TRAINER'
+    const isPrivilegeStaff = ['OWNER', 'OWNER_ADMIN', 'HEAD_TRAINER', 'FRONT_DESK', 'SALES_HEAD', 'SALES_CONSULTANT', 'HR_HEAD', 'SUPERVISOR'].includes(roleSlug)
+
+    if (!isMember && !isTrainer && !isPrivilegeStaff) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+
     const url = new URL(req.url)
-    const memberId = url.searchParams.get('memberId')
-    const trainerId = url.searchParams.get('trainerId')
+    let memberId = url.searchParams.get('memberId')
+    let trainerId = url.searchParams.get('trainerId')
+
+    if (isMember) {
+      // Members may ONLY view their own PT ledger (IDOR protection)
+      memberId = user.id
+      trainerId = null
+    } else if (isTrainer) {
+      if (memberId) {
+        const dbMem = await prisma.member.findUnique({
+          where: { id: memberId },
+          select: { assignedTrainerId: true },
+        })
+        const isAssigned =
+          dbMem?.assignedTrainerId === user.id || Boolean(user.assignedClientIds?.includes(memberId))
+        if (!isAssigned) {
+          return NextResponse.json(
+            { error: 'Forbidden: Client is not assigned to you.' },
+            { status: 403 }
+          )
+        }
+      } else {
+        trainerId = user.id
+      }
+    }
 
     const where: any = {}
     if (memberId) where.memberId = memberId
     if (trainerId) {
       where.trainerId =
-        trainerId === 'usr_trainer_01' || trainerId === 'usr_tr_head_01'
-          ? { in: ['usr_trainer_01', 'usr_tr_head_01'] }
+        trainerId === 'usr_trainer_01' || trainerId === 'usr_tr_head_01' || trainerId === 'usr_staff_03'
+          ? { in: ['usr_trainer_01', 'usr_tr_head_01', 'usr_staff_03'] }
           : trainerId
     }
 
@@ -29,7 +62,7 @@ export async function GET(req: NextRequest) {
       take: 50,
     })
 
-    // Also fetch PT membership balance if memberId is given
+    // Also fetch PT membership balance if memberId is given (prefer active, fallback to most recent PT pack)
     let ptBalance: {
       total: number
       consumed: number
@@ -45,14 +78,24 @@ export async function GET(req: NextRequest) {
     }
 
     if (memberId) {
-      const ptMembership = await prisma.membership.findFirst({
-        where: {
-          memberId,
-          category: { in: ['personal_training', 'pt'] },
-          status: 'active',
-        },
-        orderBy: { expiryDate: 'desc' },
-      })
+      const ptWhere = {
+        memberId,
+        NOT: { category: 'reformer_pilates' },
+        OR: [
+          { category: { in: ['personal_training', 'pt'] } },
+          { productName: { contains: 'PT', mode: 'insensitive' as const } },
+          { productName: { contains: 'Personal', mode: 'insensitive' as const } },
+        ],
+      }
+      const ptMembership =
+        (await prisma.membership.findFirst({
+          where: { ...ptWhere, status: 'active' },
+          orderBy: { expiryDate: 'desc' },
+        })) ||
+        (await prisma.membership.findFirst({
+          where: ptWhere,
+          orderBy: { createdAt: 'desc' },
+        }))
 
       if (ptMembership) {
         ptBalance = {
@@ -98,11 +141,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
+    const user = session.user
+    const roleSlug = (user.role?.slug || '').toUpperCase()
+    const allowedRoles = ['OWNER', 'OWNER_ADMIN', 'HEAD_TRAINER', 'TRAINER', 'GENERAL_TRAINER']
+    if (user.type === 'MEMBER' || !allowedRoles.includes(roleSlug)) {
+      return NextResponse.json(
+        { error: 'Forbidden: Only trainers and managers can sign off PT sessions.' },
+        { status: 403 }
+      )
+    }
+
     const body = await req.json()
     const {
       memberId,
-      trainerId,
-      trainerName,
       workoutFocus,
       durationMinutes = 60,
       clientFeedback = '',
@@ -110,20 +161,29 @@ export async function POST(req: NextRequest) {
       date = toLocalDateStr(),
     } = body
 
-    if (!memberId || !trainerId || !workoutFocus) {
+    const isSuperRole = roleSlug === 'OWNER' || roleSlug === 'OWNER_ADMIN' || roleSlug === 'HEAD_TRAINER'
+    const effectiveTrainerId = isSuperRole ? (body.trainerId || user.id) : user.id
+    const effectiveTrainerName = isSuperRole ? (body.trainerName || user.name) : user.name
+
+    if (!memberId || !workoutFocus) {
       return NextResponse.json(
-        { error: 'memberId, trainerId, and workoutFocus are required' },
+        { error: 'memberId and workoutFocus are required' },
         { status: 400 }
       )
     }
 
-    // 1. Validate member
+    // 1. Validate member & trainer assignment
     const member = await prisma.member.findUnique({
       where: { id: memberId },
       include: {
         memberships: {
           where: {
-            category: { in: ['personal_training', 'pt'] },
+            NOT: { category: 'reformer_pilates' },
+            OR: [
+              { category: { in: ['personal_training', 'pt'] } },
+              { productName: { contains: 'PT', mode: 'insensitive' } },
+              { productName: { contains: 'Personal', mode: 'insensitive' } },
+            ],
             status: 'active',
           },
           orderBy: { expiryDate: 'desc' },
@@ -135,6 +195,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Member not found' }, { status: 404 })
     }
 
+    if (!isSuperRole) {
+      const isAssigned =
+        member.assignedTrainerId === user.id || Boolean(user.assignedClientIds?.includes(memberId))
+      if (!isAssigned) {
+        return NextResponse.json(
+          { error: 'Forbidden: You can only log PT sessions for your assigned clients.' },
+          { status: 403 }
+        )
+      }
+    }
+
     const ptMembership = member.memberships[0]
     if (!ptMembership || (ptMembership.sessionsRemaining ?? 0) <= 0) {
       return NextResponse.json(
@@ -143,17 +214,43 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // 2. Perform sign-off atomically in transaction
+    // 2. Perform sign-off atomically in transaction with optimistic balance guard
     const result = await prisma.$transaction(async tx => {
-      const logId = `pt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
+      const decremented = await tx.membership.updateMany({
+        where: {
+          id: ptMembership.id,
+          status: 'active',
+          sessionsRemaining: { gt: 0 },
+        },
+        data: {
+          sessionsConsumed: { increment: 1 },
+          sessionsRemaining: { decrement: 1 },
+        },
+      })
 
+      if (decremented.count === 0) {
+        throw new Error('No active Personal Training sessions remaining on member account.')
+      }
+
+      const freshMs = await tx.membership.findUnique({ where: { id: ptMembership.id } })
+      const newRemaining = Math.max(0, freshMs?.sessionsRemaining ?? 0)
+      const newConsumed = freshMs?.sessionsConsumed ?? ((ptMembership.sessionsConsumed || 0) + 1)
+
+      if (newRemaining === 0 && freshMs) {
+        await tx.membership.update({
+          where: { id: freshMs.id },
+          data: { status: 'expired' },
+        })
+      }
+
+      const logId = `pt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
       const log = await tx.pTSessionLog.create({
         data: {
           id: logId,
           memberId: member.id,
           memberName: member.name,
-          trainerId,
-          trainerName: trainerName || 'Trainer',
+          trainerId: effectiveTrainerId,
+          trainerName: effectiveTrainerName || 'Trainer',
           date,
           durationMinutes: Number(durationMinutes) || 60,
           workoutFocus,
@@ -163,23 +260,11 @@ export async function POST(req: NextRequest) {
         },
       })
 
-      const newConsumed = (ptMembership.sessionsConsumed || 0) + 1
-      const newRemaining = Math.max(0, (ptMembership.sessionsRemaining || 0) - 1)
-
-      const updatedMembership = await tx.membership.update({
-        where: { id: ptMembership.id },
-        data: {
-          sessionsConsumed: newConsumed,
-          sessionsRemaining: newRemaining,
-          status: newRemaining === 0 ? 'expired' : 'active',
-        },
-      })
-
       await tx.member.update({
         where: { id: member.id },
         data: {
-          assignedTrainerId: trainerId,
-          assignedTrainerName: trainerName || 'Trainer',
+          assignedTrainerId: effectiveTrainerId,
+          assignedTrainerName: effectiveTrainerName || 'Trainer',
           lastVisitAt: new Date(),
         },
       })
