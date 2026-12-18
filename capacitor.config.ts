@@ -8,6 +8,7 @@ const config: CapacitorConfig = {
     // Allows native shell to navigate to the live platform with instant over-the-air updates
     // In local development, change this or use environment variable
     url: process.env.CAPACITOR_LIVE_URL || 'https://dna360.in/m',
+    errorPath: 'offline.html',
     cleartext: false,
     androidScheme: 'https',
     allowNavigation: [
@@ -37,6 +38,7 @@ const config: CapacitorConfig = {
     contentInset: 'always',
     preferredContentMode: 'mobile',
     scheme: 'DNA 360',
+    backgroundColor: '#070415',
   },
   android: {
     allowMixedContent: false,

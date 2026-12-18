@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <title>DNA 360 — Offline</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      background: #070415;
+      color: #ECF1FA;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 32px 24px env(safe-area-inset-bottom, 24px);
+      text-align: center;
+      background: radial-gradient(circle at 50% 15%, rgba(168,85,247,0.18), transparent 55%);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(168,85,247,0.12);
+      border: 1px solid rgba(168,85,247,0.3);
+      color: #D8B4FE;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      margin-bottom: 24px;
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: #EC4899; }
+    h1 { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 10px; }
+    p {
+      max-width: 320px;
+      font-size: 14px;
+      line-height: 1.55;
+      color: #94A3B8;
+      margin-bottom: 28px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 14px 28px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #EC4899, #8B5CF6);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+      border: none;
+      cursor: pointer;
+      box-shadow: 0 10px 28px rgba(139,92,246,0.35);
+    }
+    .btn:active { transform: scale(0.97); }
+    .foot {
+      margin-top: 28px;
+      font-size: 11px;
+      color: #64748B;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="badge"><span class="dot"></span> DNA 360 Powai</div>
+    <h1>No Internet Connection</h1>
+    <p>Please connect to Wi-Fi or mobile data to load your live turnstile QR pass, Reformer Pilates bookings, and workout logs.</p>
+    <a class="btn" href="https://dna360.in/m" onclick="window.location.href='https://dna360.in/m'; return false;">
+      Retry Connection
+    </a>
+    <div class="foot">Base Fitness Private Limited · Hiranandani Gardens, Powai</div>
+  </div>
+</body>
+</html>

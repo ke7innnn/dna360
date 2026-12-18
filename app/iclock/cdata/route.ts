@@ -4,6 +4,8 @@ import {
   queueAdmsCommandPersistent,
 } from '@/lib/essl-adms-store'
 import { POST as handleEsslWebhook } from '@/app/api/webhooks/essl/route'
+import { prisma } from '@/lib/prisma'
+import { DEFAULT_ESSL_CONFIG } from '@/lib/essl'
 
 export const dynamic = 'force-dynamic'
 
@@ -73,6 +75,19 @@ export async function POST(req: NextRequest) {
     .map((l) => l.trim())
     .filter(Boolean)
 
+  // Resolve internal shared secret so forwarded ADMS punches pass fail-closed webhook auth
+  let dbWebhookSecret = ''
+  try {
+    const row = await prisma.coachNote.findUnique({ where: { id: 'cfg_essl_config' } })
+    if (row?.body) {
+      dbWebhookSecret = String(JSON.parse(row.body)?.webhookSecret || '')
+    }
+  } catch {
+    // ignore DB lookup fallback
+  }
+  const internalSecret =
+    process.env.ESSL_WEBHOOK_SECRET || dbWebhookSecret || DEFAULT_ESSL_CONFIG.webhookSecret || ''
+
   let processedCount = 0
 
   for (const line of lines) {
@@ -112,6 +127,7 @@ export async function POST(req: NextRequest) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          ...(internalSecret ? { 'x-essl-secret': internalSecret } : {}),
         },
         body: JSON.stringify(syntheticPayload),
       })
