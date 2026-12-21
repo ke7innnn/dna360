@@ -21,7 +21,7 @@ echo "Repository root: $REPO_ROOT"
 
 cd "$REPO_ROOT"
 echo "Installing JS dependencies..."
-npm ci --ignore-scripts
+npm install --ignore-scripts --no-audit --no-fund
 
 echo "Syncing Capacitor iOS web assets & config..."
 npx cap copy ios
