@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from '@/lib/server-auth'
+import { localDateOffset } from '@/lib/dates'
 
 const CRM_STAFF_ROLES = new Set([
   'OWNER',
@@ -88,7 +89,7 @@ export async function POST(req: NextRequest) {
       }
     }
     const nowIso = new Date().toISOString()
-    const tomorrowDate = new Date(Date.now() + 86400000).toISOString().slice(0, 10)
+    const tomorrowDate = localDateOffset(1)
 
     const inquiryRecord = {
       id: inquiryId,

@@ -18,8 +18,18 @@ export async function GET(req: NextRequest) {
     // Query Supabase for real PT clients / assigned clients
     try {
       const isGlobal = roleSlug === 'HEAD_TRAINER' || roleSlug === 'OWNER' || roleSlug === 'OWNER_ADMIN'
+      const requestedTrainerId = isGlobal ? new URL(req.url).searchParams.get('trainerId') : null
+      const filterTrainerId =
+        requestedTrainerId && requestedTrainerId !== 'all' ? requestedTrainerId : null
+
+      let filterTrainerName: string | null = null
+      if (filterTrainerId) {
+        const { SEEDED_TRAINERS } = await import('@/lib/trainers')
+        filterTrainerName = SEEDED_TRAINERS.find((t) => t.id === filterTrainerId)?.name || null
+      }
+
       const dbMembers = await prisma.member.findMany({
-        where: isGlobal
+        where: isGlobal && !filterTrainerId
           ? {
               OR: [
                 { assignedTrainerId: { not: null } },
@@ -27,7 +37,15 @@ export async function GET(req: NextRequest) {
                 { memberships: { some: { category: { in: ['personal_training', 'reformer_pilates'] } } } },
               ],
             }
-          : {
+          : filterTrainerId
+            ? {
+                OR: [
+                  { assignedTrainerId: filterTrainerId },
+                  ...(filterTrainerName ? [{ assignedTrainerName: filterTrainerName }] : []),
+                  { ptSessionLogs: { some: { trainerId: filterTrainerId } } },
+                ],
+              }
+            : {
               OR: [
                 { assignedTrainerId: user.id },
                 { assignedTrainerName: user.name },

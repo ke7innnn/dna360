@@ -64,7 +64,7 @@ export default function LeadsPage() {
               map.set(remote.id, {
                 id: remote.id,
                 name: remote.name,
-                phone: remote.phone || '+919820000000',
+                phone: remote.phone || '',
                 email: remote.email || undefined,
                 type: remote.type || 'Website',
                 source: remote.source || 'Website',

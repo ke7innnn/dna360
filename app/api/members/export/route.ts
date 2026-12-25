@@ -3,6 +3,7 @@ import { getServerSession } from '@/lib/server-auth'
 import { hit } from '@/lib/rate-limit'
 import { getStoredMembers } from '@/lib/members'
 import { logAuditEvent } from '@/lib/audit'
+import { toLocalDateStr } from '@/lib/dates'
 
 function sanitizeCsvField(value: any): string {
   if (value === null || value === undefined) return '""'
@@ -121,7 +122,7 @@ export async function GET(req: NextRequest) {
       status: 200,
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': `attachment; filename="DNA360_Members_Export_${new Date().toISOString().slice(0, 10)}.csv"`,
+        'Content-Disposition': `attachment; filename="DNA360_Members_Export_${toLocalDateStr()}.csv"`,
         'X-RateLimit-Remaining': String(rateLimit.remaining),
       },
     })

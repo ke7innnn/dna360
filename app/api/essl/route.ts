@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { getServerSession } from '@/lib/server-auth'
 import { requireCapability } from '@/lib/auth'
 import { hit } from '@/lib/rate-limit'
+import { toLocalDateStr } from '@/lib/dates'
 import { SEEDED_MEMBERS } from '@/lib/members'
 import { evaluateCheckIn } from '@/lib/checkin'
 import {
@@ -80,14 +81,14 @@ export async function GET(req: NextRequest) {
     },
     ...(cfg.secondaryDeviceCode
       ? [
-          {
-            id: 'gate_pow_02',
-            serialNumber: cfg.secondaryDeviceCode,
-            name: 'Turnstile Gate 2',
-            status: emergencyUnlocked ? 'emergency_unlocked' : primaryOnline ? 'online' : 'offline',
-            lastSeenAt: admsStatus.lastSeenAt || null,
-          },
-        ]
+        {
+          id: 'gate_pow_02',
+          serialNumber: cfg.secondaryDeviceCode,
+          name: 'Turnstile Gate 2',
+          status: emergencyUnlocked ? 'emergency_unlocked' : primaryOnline ? 'online' : 'offline',
+          lastSeenAt: admsStatus.lastSeenAt || null,
+        },
+      ]
       : []),
   ]
 
@@ -291,7 +292,7 @@ export async function POST(req: NextRequest) {
             body: JSON.stringify({ emergencyUnlocked, updatedAt: new Date().toISOString(), by: session.user.name }),
           },
         })
-        .catch(() => {})
+        .catch(() => { })
       return NextResponse.json({
         success: true,
         action,
@@ -308,7 +309,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Missing memberCode or name' }, { status: 400 })
       }
 
-      const todayStr = new Date().toISOString().slice(0, 10)
+      const todayStr = toLocalDateStr()
       const effectiveFrom = expiryFrom || todayStr
       const normalizedStatus = String(status || '').toLowerCase()
       const isBlocked =
@@ -393,7 +394,7 @@ export async function POST(req: NextRequest) {
 
     // 5. PULL_LOGS — Pull `GetEmployeePunchLogs` from eBioServer
     if (action === 'PULL_LOGS') {
-      const today = new Date().toISOString().slice(0, 10)
+      const today = toLocalDateStr()
       const res = await esslGetPunchLogs(body.fromDate || today, body.toDate || today, cfg)
       return NextResponse.json({
         success: res.success,
@@ -404,7 +405,7 @@ export async function POST(req: NextRequest) {
 
     // 6. SYNC_ALL_MEMBERS — Batch sync live Supabase active & grace-period members to eBioServer
     if (action === 'SYNC_ALL_MEMBERS') {
-      const todayStr = new Date().toISOString().slice(0, 10)
+      const todayStr = toLocalDateStr()
       const dbActive = await prisma.member
         .findMany({
           where: {

@@ -73,8 +73,18 @@ export default function InvoiceDetailPage() {
       .finally(() => setLoadingRemote(false))
   }, [invoiceId])
 
-  const profile = getProfile()
-  const bank = getBankDetails()
+  const [profile, setProfile] = useState(() => getProfile())
+  const [bank, setBank] = useState(() => getBankDetails())
+
+  useEffect(() => {
+    fetch('/api/settings')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.configs?.club_profile) setProfile((prev) => ({ ...prev, ...data.configs.club_profile }))
+        if (data?.configs?.bank_details) setBank((prev) => ({ ...prev, ...data.configs.bank_details }))
+      })
+      .catch(() => {})
+  }, [])
   const effectiveTaxRate = invoice?.items?.[0]?.taxRate ?? 0.05
   const halfRatePct = ((effectiveTaxRate * 100) / 2).toFixed(1).replace(/\.0$/, '')
 

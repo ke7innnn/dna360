@@ -51,14 +51,39 @@ export default function TrainerWorkspacePage() {
   }, [isManager, user?.id, selectedTrainerId])
 
   const effectiveTrainerId = isManager ? selectedTrainerId : (user?.id || selectedTrainerId)
+  const localPendingCfg = getPendingConfig()
+  const [commissionBasis, setCommissionBasis] = useState<string | null>(localPendingCfg.pt_commission_basis || null)
+  const [commissionPct, setCommissionPct] = useState<number>(localPendingCfg.pt_commission_pct ?? 40)
+
+  useEffect(() => {
+    fetch('/api/settings')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const remoteCfg = data?.configs?.pending_config
+        if (remoteCfg) {
+          setCommissionBasis(remoteCfg.pt_commission_basis || null)
+          if (typeof remoteCfg.pt_commission_pct === 'number') {
+            setCommissionPct(remoteCfg.pt_commission_pct)
+          }
+        }
+      })
+      .catch(() => {})
+  }, [])
+
+  const selectedTrainerName =
+    SEEDED_TRAINERS.find((t) => t.id === effectiveTrainerId)?.name ||
+    (user?.id === effectiveTrainerId ? user?.name : '')
 
   const refreshData = React.useCallback(async () => {
     setClients(getTrainerClients(effectiveTrainerId))
     const localApps = getTrainerAppointments(effectiveTrainerId)
 
     try {
+      const clientsUrl = isManager
+        ? `/api/training/trainer/clients?trainerId=${encodeURIComponent(effectiveTrainerId)}`
+        : '/api/training/trainer/clients'
       const [clientsRes, logsRes, classesRes] = await Promise.all([
-        fetch('/api/training/trainer/clients').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(clientsUrl).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetch(`/api/pt-ledger?trainerId=${encodeURIComponent(effectiveTrainerId)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetch('/api/classes').then((r) => (r.ok ? r.json() : null)).catch(() => null),
       ])
@@ -91,18 +116,24 @@ export default function TrainerWorkspacePage() {
       const todayStr = toLocalDateStr()
       if (Array.isArray(classesRes?.sessions)) {
         const coachClasses: PTAppointment[] = classesRes.sessions
-          .filter((s: any) => s.date === todayStr)
+          .filter(
+            (s: any) =>
+              s.date === todayStr &&
+              (s.instructorId === effectiveTrainerId ||
+                (selectedTrainerName &&
+                  String(s.instructorName || '').toLowerCase() === selectedTrainerName.toLowerCase()))
+          )
           .map((s: any) => ({
             id: s.id,
             clientId: s.id,
-            clientName: `${s.title} (${s.bookedCount}/${s.capacity})`,
-            clientPhone: s.location || 'Studio Floor',
+            clientName: `[Group Class] ${s.title} (${s.bookedCount}/${s.capacity})`,
+            clientPhone: s.studioName || 'Studio Floor',
             trainerId: effectiveTrainerId,
-            trainerName: s.trainerName,
+            trainerName: s.instructorName || selectedTrainerName || 'Coach',
             date: s.date,
             startTime: s.startTime,
             endTime: s.endTime,
-            type: 'pt_session',
+            type: 'pt_session' as any,
             status: 'scheduled',
           }))
         setAppointments(coachClasses.length > 0 ? coachClasses : localApps)
@@ -112,7 +143,7 @@ export default function TrainerWorkspacePage() {
     } catch {
       setAppointments(localApps)
     }
-  }, [effectiveTrainerId])
+  }, [effectiveTrainerId, isManager, selectedTrainerName])
 
   useEffect(() => {
     refreshData()
@@ -129,9 +160,8 @@ export default function TrainerWorkspacePage() {
     SEEDED_TRAINERS.find((t) => t.id === effectiveTrainerId) ||
     (user ? { id: user.id, name: user.name, role: user.designation || 'Trainer' } : SEEDED_TRAINERS[0])
   const deliveredSessionsCount = remoteLogs.length > 0 ? remoteLogs.length : getStoredPTSessions().filter((s) => s.trainerId === effectiveTrainerId).length
-  const pendingCfg = getPendingConfig()
-  const perSessionCommMinor = pendingCfg.pt_commission_basis
-    ? Math.round((169900 * pendingCfg.pt_commission_pct) / 100)
+  const perSessionCommMinor = commissionBasis
+    ? Math.round((169900 * commissionPct) / 100)
     : 0
   const localComms = getCommissionLedger(effectiveTrainerId)
   const totalCommissionMinor =

@@ -14,6 +14,7 @@ import { Button } from '@/components/app/ui/button'
 import { StatusPill } from '@/components/app/ui/badge'
 import BookClassModal from '@/components/app/classes/BookClassModal'
 import { getSessionById, markAttendance, cancelBooking } from '@/lib/classes'
+import { localDateOffset } from '@/lib/dates'
 import { getInitials } from '@/lib/utils'
 import type { ClassSession, BookingStatus } from '@/types/class'
 import { toast } from '@/components/app/ui/toast'
@@ -31,18 +32,44 @@ export default function ClassDetailPage() {
   })
 
   const [bookModalOpen, setBookModalOpen] = useState(false)
+  const [loadingRemote, setLoadingRemote] = useState(true)
 
-  const reloadSession = () => {
-    if (sessionId) {
-      setSession(getSessionById(sessionId))
+  const reloadSession = React.useCallback(() => {
+    if (!sessionId) {
+      setLoadingRemote(false)
+      return
     }
-  }
+    const local = getSessionById(sessionId)
+    if (local) setSession(local)
+
+    const startDate = localDateOffset(-30)
+    const endDate = localDateOffset(30)
+    fetch(`/api/classes?startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`, {
+      cache: 'no-store',
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.sessions)) {
+          const found = data.sessions.find((s: ClassSession) => s.id === sessionId)
+          if (found) setSession(found)
+        }
+      })
+      .catch(() => {})
+      .finally(() => setLoadingRemote(false))
+  }, [sessionId])
 
   useEffect(() => {
     reloadSession()
-  }, [sessionId])
+  }, [reloadSession])
 
   if (!session) {
+    if (loadingRemote) {
+      return (
+        <div className="space-y-4 max-w-4xl py-12 text-center text-xs text-[var(--app-text-muted)]">
+          Loading class session from Supabase...
+        </div>
+      )
+    }
     return (
       <div className="space-y-4 max-w-4xl py-12 text-center">
         <h2 className="font-display text-xl font-semibold text-[var(--app-text-primary)]">
@@ -72,14 +99,37 @@ export default function ClassDetailPage() {
     waitlisted: { status: 'warning', label: 'Waitlisted' },
   }
 
-  const handleMarkAttendance = (bookingId: string, status: 'attended' | 'no_show') => {
+  const handleMarkAttendance = async (bookingId: string, status: 'attended' | 'no_show') => {
     markAttendance(session.id, bookingId, status)
+    try {
+      await fetch('/api/classes', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'MARK_ATTENDANCE',
+          sessionId: session.id,
+          bookingId,
+          status,
+        }),
+      })
+    } catch {}
     toast.success(`Marked as ${status === 'attended' ? 'Attended' : 'No-Show'}`)
     reloadSession()
   }
 
-  const handleCancelBooking = (bookingId: string) => {
+  const handleCancelBooking = async (bookingId: string) => {
     cancelBooking(session.id, bookingId)
+    try {
+      await fetch('/api/classes', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: session.id,
+          bookingId,
+          isAdminOverride: true,
+        }),
+      })
+    } catch {}
     toast.success('Booking cancelled')
     reloadSession()
   }

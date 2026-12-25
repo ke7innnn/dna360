@@ -24,8 +24,47 @@ export async function POST(
     const canViewOwn = userCaps.includes('members.view.own')
 
     const memberId = params.id
-    const members = getStoredMembers()
-    const member = members.find(m => m.id === memberId || m.member_code === memberId)
+    let member: {
+      id: string
+      member_code: string
+      name: string
+      phone: string
+      assigned_trainer_id?: string | null
+    } | undefined
+
+    if (process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
+      try {
+        const { prisma } = await import('@/lib/prisma')
+        const dbMember = await prisma.member.findFirst({
+          where: {
+            OR: [{ id: memberId }, { memberCode: memberId }],
+          },
+          select: {
+            id: true,
+            memberCode: true,
+            name: true,
+            phone: true,
+            assignedTrainerId: true,
+          },
+        })
+        if (dbMember) {
+          member = {
+            id: dbMember.id,
+            member_code: dbMember.memberCode,
+            name: dbMember.name,
+            phone: dbMember.phone,
+            assigned_trainer_id: dbMember.assignedTrainerId,
+          }
+        }
+      } catch {
+        // fallback cleanly to stored members below
+      }
+    }
+
+    if (!member) {
+      const members = getStoredMembers()
+      member = members.find(m => m.id === memberId || m.member_code === memberId)
+    }
 
     if (!member) {
       return NextResponse.json({ error: 'Member not found.' }, { status: 404 })

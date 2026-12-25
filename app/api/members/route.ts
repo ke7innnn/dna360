@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession, maskPhoneNumber } from '@/lib/server-auth'
 import { getStoredMembers } from '@/lib/members'
+import { toLocalDateStr } from '@/lib/dates'
 
 export async function GET(req: NextRequest) {
   try {
@@ -83,7 +84,7 @@ export async function GET(req: NextRequest) {
         const dbInvoices = await prisma.invoice.findMany({
           include: { payments: true },
           orderBy: { createdAt: 'desc' },
-          take: 100,
+          take: 500,
         })
         return NextResponse.json({
           invoices: dbInvoices.map((inv) => ({
@@ -315,6 +316,9 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json()
+    const userCaps = session.user.role?.capabilities || []
+    const roleSlug = (session.user.role?.slug || '').toLowerCase()
+    const isOwner = roleSlug === 'owner' || roleSlug === 'owner_admin'
     const { prisma } = await import('@/lib/prisma')
 
     // Audit Log sync from lib/audit.ts
@@ -335,6 +339,12 @@ export async function POST(req: NextRequest) {
 
     // Invoice sync from lib/billing.ts
     if (body.action === 'SYNC_INVOICE' && body.invoice) {
+      if (!isOwner && !userCaps.includes('billing.create') && !userCaps.includes('billing.view')) {
+        return NextResponse.json(
+          { error: 'Forbidden: Billing capability required to record invoices.', code: 'FORBIDDEN' },
+          { status: 403 }
+        )
+      }
       const inv = body.invoice
       const targetMemberId = inv.memberId || `mem_walkin_${inv.id}`
       let memberExists = await prisma.member.findUnique({ where: { id: targetMemberId } })
@@ -351,14 +361,22 @@ export async function POST(req: NextRequest) {
             firstName,
             lastName,
             name: inv.memberName || 'Walk-in Member',
-            phone: inv.memberPhone || '+919820000000',
+            phone: inv.memberPhone || '+919324462384',
             email: inv.memberEmail || null,
-            joinedDate: inv.issueDate || new Date().toISOString().slice(0, 10),
+            joinedDate: inv.issueDate || toLocalDateStr(),
             status: 'active',
           },
         }).catch(() => null)
       }
+      let effectiveInvoiceNumber = inv.invoiceNumber
       if (memberExists) {
+        const collision = await prisma.invoice.findUnique({
+          where: { invoiceNumber: effectiveInvoiceNumber },
+          select: { id: true },
+        }).catch(() => null)
+        if (collision && collision.id !== inv.id) {
+          effectiveInvoiceNumber = `${effectiveInvoiceNumber}-${Date.now().toString().slice(-4)}`
+        }
         await prisma.invoice.upsert({
           where: { id: inv.id },
           update: {
@@ -368,7 +386,7 @@ export async function POST(req: NextRequest) {
           },
           create: {
             id: inv.id,
-            invoiceNumber: inv.invoiceNumber,
+            invoiceNumber: effectiveInvoiceNumber,
             memberId: memberExists.id,
             memberName: inv.memberName || memberExists.name,
             memberPhone: inv.memberPhone || memberExists.phone,
@@ -381,8 +399,8 @@ export async function POST(req: NextRequest) {
             grandTotalMinor: BigInt(inv.grandTotalMinor || 0),
             paidAmountMinor: BigInt(inv.paidAmountMinor || 0),
             dueAmountMinor: BigInt(inv.dueAmountMinor || 0),
-            issueDate: inv.issueDate || new Date().toISOString().slice(0, 10),
-            dueDate: inv.dueDate || new Date().toISOString().slice(0, 10),
+            issueDate: inv.issueDate || toLocalDateStr(),
+            dueDate: inv.dueDate || toLocalDateStr(),
             salesRepName: inv.salesRepName || 'Front Desk',
             notes: inv.notes || null,
           },
@@ -404,10 +422,16 @@ export async function POST(req: NextRequest) {
           }
         }
       }
-      return NextResponse.json({ success: true })
+      return NextResponse.json({ success: true, invoiceNumber: effectiveInvoiceNumber })
     }
 
     // Create / Upsert Member (from MemberOnboardingModal / createMember)
+    if (!isOwner && !userCaps.includes('members.enrol') && !userCaps.includes('members.edit')) {
+      return NextResponse.json(
+        { error: 'Forbidden: Member enrolment or edit permission required.', code: 'FORBIDDEN' },
+        { status: 403 }
+      )
+    }
     const m = body.member || body
     if (!m || !m.id) {
       return NextResponse.json({ error: 'Member payload required' }, { status: 400 })
@@ -444,10 +468,10 @@ export async function POST(req: NextRequest) {
         lastName: m.last_name || m.lastName || '',
         name: m.name || `${m.first_name || ''} ${m.last_name || ''}`.trim(),
         email: m.email || null,
-        phone: m.phone || '+919820000000',
+        phone: m.phone || '+919324462384',
         gender: m.gender || 'other',
         dob: m.dob || null,
-        joinedDate: m.joined_date || new Date().toISOString().slice(0, 10),
+        joinedDate: m.joined_date || toLocalDateStr(),
         status: m.status || 'active',
         attendanceStreak: m.attendance_streak || 0,
         totalCheckIns: m.total_check_ins || 0,
@@ -485,8 +509,8 @@ export async function POST(req: NextRequest) {
             productId: ms.product_id || ms.productId || 'prod_001',
             productName: ms.product_name || ms.productName || 'Gym Membership',
             category: ms.product_category || ms.category || 'gym_membership',
-            enrolmentDate: ms.enrolment_date || new Date().toISOString().slice(0, 10),
-            activationDate: ms.activation_date || new Date().toISOString().slice(0, 10),
+            enrolmentDate: ms.enrolment_date || toLocalDateStr(),
+            activationDate: ms.activation_date || toLocalDateStr(),
             expiryDate: ms.expiry_date || ms.expiryDate || null,
             amountPaid: BigInt(Math.round(ms.amount_paid || 0)),
             discountAmount: BigInt(Math.round(ms.discount_amount || 0)),
@@ -568,6 +592,15 @@ export async function DELETE(req: NextRequest) {
     if (session.user.type === 'MEMBER' || (session.user.role?.slug || '').toUpperCase() === 'MEMBER') {
       return NextResponse.json(
         { error: 'Forbidden: Members cannot delete member records.', code: 'FORBIDDEN' },
+        { status: 403 }
+      )
+    }
+    const delCaps = session.user.role?.capabilities || []
+    const delRole = (session.user.role?.slug || '').toLowerCase()
+    const canDelete = delRole === 'owner' || delRole === 'owner_admin' || delCaps.includes('members.delete')
+    if (!canDelete) {
+      return NextResponse.json(
+        { error: 'Forbidden: Only authorized administrators can delete member records.', code: 'FORBIDDEN' },
         { status: 403 }
       )
     }
