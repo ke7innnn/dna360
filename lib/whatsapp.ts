@@ -258,9 +258,9 @@ export const APPROVED_TEMPLATES: WhatsAppTemplate[] = [
 export function getWhatsAppBudget(): WhatsAppBudget {
   const defaultBudget: WhatsAppBudget = {
     monthlyLimitInr: 5000,
-    spentThisMonthInr: 1240,
+    spentThisMonthInr: 0,
     costPerMessageInr: 0.85,
-    messagesSentThisMonth: 1458,
+    messagesSentThisMonth: 0,
     isBudgetExceeded: false,
   }
 
@@ -399,6 +399,113 @@ export function sendWhatsAppMessage(params: {
 
   return {
     success: true,
+    messageId: serverMessageId,
+    remainingBudgetInr: Math.max(0, budget.monthlyLimitInr - budget.spentThisMonthInr),
+  }
+}
+
+/**
+ * Awaits the real /api/whatsapp/send response and only tracks spend / audit
+ * when Meta Cloud API confirms delivery (or surfaces exact error/simulation state).
+ */
+export async function dispatchWhatsAppMessage(params: {
+  memberId: string
+  memberName: string
+  phone: string
+  templateId: string
+  variables: Record<string, string>
+  actor: { id: string; name: string; email?: string; role: string }
+  branchId?: string
+}): Promise<{
+  success: boolean
+  channel?: 'META_CLOUD_API' | 'SIMULATED_LOG'
+  error?: string
+  metaErrorCode?: number | string
+  remainingBudgetInr?: number
+  messageId?: string
+}> {
+  const budget = getWhatsAppBudget()
+
+  if (budget.spentThisMonthInr + budget.costPerMessageInr > budget.monthlyLimitInr) {
+    return {
+      success: false,
+      error: `WhatsApp Budget Guard Triggered: Monthly spend limit of ₹${budget.monthlyLimitInr.toLocaleString()} has been reached. Contact admin to increase budget.`,
+    }
+  }
+
+  const template = APPROVED_TEMPLATES.find((t) => t.id === params.templateId)
+  if (!template) {
+    return { success: false, error: 'Selected WhatsApp template is not approved in catalog.' }
+  }
+
+  const cleanPhone = (params.phone || '').replace(/[^0-9]/g, '')
+  if (cleanPhone.length < 10 || cleanPhone.length > 15) {
+    return {
+      success: false,
+      error: 'Valid 10-15 digit recipient phone number is required.',
+    }
+  }
+
+  const interpolated = interpolateTemplate(template, params.variables)
+
+  const res = await fetch('/api/whatsapp/send', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      memberId: params.memberId,
+      memberName: params.memberName,
+      phone: params.phone,
+      templateId: template.id,
+      metaTemplateName: template.metaTemplateName,
+      metaCategory: template.metaCategory,
+      language: template.language,
+      variables: params.variables,
+      interpolatedText: interpolated,
+    }),
+  })
+
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok || !data?.success) {
+    return {
+      success: false,
+      error: data?.error || 'Failed to dispatch WhatsApp message.',
+      metaErrorCode: data?.metaErrorCode,
+    }
+  }
+
+  const channel: 'META_CLOUD_API' | 'SIMULATED_LOG' =
+    data.channel === 'META_CLOUD_API' ? 'META_CLOUD_API' : 'SIMULATED_LOG'
+  const serverMessageId: string = data.messageId || `wa_msg_${Date.now()}`
+
+  if (channel === 'META_CLOUD_API') {
+    budget.spentThisMonthInr += budget.costPerMessageInr
+    budget.messagesSentThisMonth += 1
+    budget.isBudgetExceeded = budget.spentThisMonthInr >= budget.monthlyLimitInr
+
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(BUDGET_STORAGE_KEY, JSON.stringify(budget))
+    }
+
+    logAuditEvent({
+      actor: params.actor,
+      action: 'SEND_WHATSAPP',
+      entity: 'WhatsAppOutbound',
+      entityId: serverMessageId,
+      branchId: params.branchId || 'pow',
+      description: `Sent WhatsApp '${template.name}' to ${params.memberName} (${maskPhoneNumber(params.phone)}) via Meta Cloud API`,
+      afterState: {
+        templateId: template.id,
+        metaTemplate: template.metaTemplateName,
+        messageText: interpolated,
+        channel,
+        costInr: budget.costPerMessageInr,
+      },
+    })
+  }
+
+  return {
+    success: true,
+    channel,
     messageId: serverMessageId,
     remainingBudgetInr: Math.max(0, budget.monthlyLimitInr - budget.spentThisMonthInr),
   }

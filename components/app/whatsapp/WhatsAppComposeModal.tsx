@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import {
   MessageSquare, X, Send, ShieldCheck,
   AlertCircle, CheckCircle2, Sparkles, Phone,
@@ -10,7 +10,7 @@ import Badge from '@/components/app/ui/badge'
 import {
   APPROVED_TEMPLATES,
   getWhatsAppBudget,
-  sendWhatsAppMessage,
+  dispatchWhatsAppMessage,
   interpolateTemplate,
   type WhatsAppTemplate,
   type WhatsAppCategory,
@@ -38,6 +38,13 @@ interface WhatsAppComposeModalProps {
   onSuccess?: () => void
 }
 
+function normalizeTemplateCategory(category?: WhatsAppCategory): WhatsAppCategory {
+  if (!category || category === 'ALL') return 'ALL'
+  if (category === 'PT_UPSELL' || category === 'GRACE_PERIOD') return 'RENEWAL'
+  if (category === 'CHURN_WINBACK') return 'MARKETING'
+  return category
+}
+
 export default function WhatsAppComposeModal({
   isOpen,
   onClose,
@@ -48,15 +55,16 @@ export default function WhatsAppComposeModal({
   const { user } = useAuth()
   const budget = getWhatsAppBudget()
 
-  const [activeCategory, setActiveCategory] = useState<WhatsAppCategory>(defaultTemplateCategory)
+  const normalizedDefault = normalizeTemplateCategory(defaultTemplateCategory)
+  const [activeCategory, setActiveCategory] = useState<WhatsAppCategory>(normalizedDefault)
 
   const filteredTemplates = APPROVED_TEMPLATES.filter((t) =>
     activeCategory === 'ALL' ? true : t.category === activeCategory
   )
 
   const [selectedTemplate, setSelectedTemplate] = useState<WhatsAppTemplate>(() => {
-    if (defaultTemplateCategory && defaultTemplateCategory !== 'ALL') {
-      const match = APPROVED_TEMPLATES.find((t) => t.category === defaultTemplateCategory)
+    if (normalizedDefault !== 'ALL') {
+      const match = APPROVED_TEMPLATES.find((t) => t.category === normalizedDefault)
       if (match) return match
     }
     return APPROVED_TEMPLATES[0]
@@ -65,8 +73,46 @@ export default function WhatsAppComposeModal({
   // Dynamic variable map
   const [customVariables, setCustomVariables] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(false)
+  const [waStatus, setWaStatus] = useState<{
+    configured: boolean
+    phoneNumberIdMasked: string | null
+  } | null>(null)
+
+  useEffect(() => {
+    if (!isOpen) return
+    const targetCategory = normalizeTemplateCategory(defaultTemplateCategory)
+    setActiveCategory(targetCategory)
+    const match =
+      targetCategory !== 'ALL'
+        ? APPROVED_TEMPLATES.find((t) => t.category === targetCategory)
+        : APPROVED_TEMPLATES[0]
+    setSelectedTemplate(match || APPROVED_TEMPLATES[0])
+    setCustomVariables({})
+
+    let cancelled = false
+    fetch('/api/whatsapp/status', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data && typeof data.configured === 'boolean') {
+          setWaStatus({
+            configured: data.configured,
+            phoneNumberIdMasked: data.phoneNumberIdMasked || null,
+          })
+        }
+      })
+      .catch(() => {
+        // leave status unknown on transient error
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [isOpen, recipient.memberId, defaultTemplateCategory])
 
   if (!isOpen) return null
+
+  const cleanRecipientPhone = (recipient.phone || '').replace(/[^0-9]/g, '')
+  const hasValidPhone = cleanRecipientPhone.length >= 10 && cleanRecipientPhone.length <= 15
 
   // Build current merged variables
   const currentVariables: Record<string, string> = {
@@ -111,7 +157,7 @@ export default function WhatsAppComposeModal({
     }
 
     try {
-      const res = await sendWhatsAppMessage({
+      const res = await dispatchWhatsAppMessage({
         memberId: recipient.memberId,
         memberName: recipient.memberName,
         phone: recipient.phone,
@@ -123,15 +169,21 @@ export default function WhatsAppComposeModal({
 
       setLoading(false)
 
-      if (res.success) {
-        toast.success(`WhatsApp message sent to ${recipient.memberName}`, {
-          description: `Template: ${selectedTemplate.metaTemplateName}. Remaining budget: ₹${res.remainingBudgetInr?.toFixed(2)}`,
+      if (res.success && res.channel === 'META_CLOUD_API') {
+        toast.success(`WhatsApp delivered to ${recipient.memberName}`, {
+          description: `Template: ${selectedTemplate.metaTemplateName} · ID: ${res.messageId}`,
         })
         onSuccess?.()
         onClose()
+      } else if (res.success && res.channel === 'SIMULATED_LOG') {
+        toast.info('Simulated Only — No Real WhatsApp Sent', {
+          description:
+            'Meta credentials are not configured on this server. Add WHATSAPP_PHONE_NUMBER_ID and WHATSAPP_ACCESS_TOKEN on Vercel to deliver live.',
+        })
+        onClose()
       } else {
-        toast.error('Send Failed', {
-          description: res.error,
+        toast.error('WhatsApp Send Failed', {
+          description: res.error || 'Meta rejected the outbound template.',
         })
       }
     } catch (err: any) {
@@ -192,9 +244,16 @@ export default function WhatsAppComposeModal({
             </div>
             <div className="flex items-center gap-1.5 font-data text-xs text-[#25D366] bg-[rgba(37,211,102,0.10)] border border-[rgba(37,211,102,0.20)] px-2.5 py-1 rounded-full">
               <Phone className="w-3 h-3" />
-              <span>{maskPhoneNumber(recipient.phone)}</span>
+              <span>{hasValidPhone ? maskPhoneNumber(recipient.phone) : 'Missing phone'}</span>
             </div>
           </div>
+
+          {!hasValidPhone && (
+            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center gap-2 text-xs font-ui text-amber-300">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>Valid member phone number required</span>
+            </div>
+          )}
 
           {/* Category Filter Pills */}
           <div>
@@ -212,6 +271,7 @@ export default function WhatsAppComposeModal({
                       c.key === 'ALL' ? true : t.category === c.key
                     )
                     if (firstInCat) setSelectedTemplate(firstInCat)
+                    setCustomVariables({})
                   }}
                   className={`px-3 py-1 rounded-lg text-xs font-ui font-medium transition-all ${
                     activeCategory === c.key
@@ -315,19 +375,37 @@ export default function WhatsAppComposeModal({
             </div>
           </div>
 
-          {/* Budget Guard Meter */}
-          <div className="p-3 rounded-xl bg-[rgba(59,130,246,0.06)] border border-[rgba(59,130,246,0.18)] flex flex-wrap items-center justify-between gap-2 text-xs font-ui">
+          {/* Live Channel & Budget Guard Meter */}
+          <div
+            className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs font-ui ${
+              waStatus?.configured === false
+                ? 'bg-amber-500/10 border-amber-500/30'
+                : 'bg-[rgba(59,130,246,0.06)] border-[rgba(59,130,246,0.18)]'
+            }`}
+          >
             <div className="space-y-0.5">
               <div className="flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent)]" />
-                <span className="font-semibold text-[var(--ink)]">Meta Cloud API Guard Active</span>
+                {waStatus?.configured === false ? (
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-400" />
+                ) : (
+                  <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent)]" />
+                )}
+                <span className="font-semibold text-[var(--ink)]">
+                  {waStatus?.configured === true
+                    ? `Meta Cloud API Live${waStatus.phoneNumberIdMasked ? ` (${waStatus.phoneNumberIdMasked})` : ''}`
+                    : waStatus?.configured === false
+                    ? 'Simulation Mode (Meta credentials missing on server)'
+                    : 'Checking Meta Cloud API Status...'}
+                </span>
               </div>
               <p className="text-[11px] text-[var(--muted)]">
                 ₹{budget.spentThisMonthInr.toFixed(2)} spent of ₹{budget.monthlyLimitInr.toLocaleString()} monthly cap (₹0.85/msg)
               </p>
             </div>
-            <Badge status="ok" size="sm">
-              ₹{(budget.monthlyLimitInr - budget.spentThisMonthInr).toFixed(0)} Available
+            <Badge status={waStatus?.configured === false ? 'warn' : 'ok'} size="sm">
+              {waStatus?.configured === false
+                ? 'Simulated'
+                : `₹${(budget.monthlyLimitInr - budget.spentThisMonthInr).toFixed(0)} Available`}
             </Badge>
           </div>
         </div>
@@ -341,7 +419,7 @@ export default function WhatsAppComposeModal({
             variant="primary"
             size="sm"
             onClick={handleSend}
-            disabled={loading || budget.isBudgetExceeded}
+            disabled={loading || budget.isBudgetExceeded || !hasValidPhone}
             icon={<Send className="w-3.5 h-3.5" />}
           >
             {loading ? 'Transmitting...' : 'Send WhatsApp Message'}

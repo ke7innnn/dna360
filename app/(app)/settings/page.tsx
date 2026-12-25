@@ -57,6 +57,38 @@ export default function SettingsPage() {
     totalPings: number
     pendingCommandsCount: number
   } | null>(null)
+  const [whatsappChecking, setWhatsappChecking] = useState(false)
+  const [whatsappStatus, setWhatsappStatus] = useState<{
+    configured: boolean
+    phoneNumberIdConfigured: boolean
+    phoneNumberIdMasked: string | null
+    accessTokenConfigured: boolean
+    wabaIdConfigured: boolean
+    webhookConfigured: boolean
+    catalogCount: number
+    liveCheck?: {
+      ok: boolean
+      errorCode?: number | string
+      error?: string
+      displayPhoneNumber?: string | null
+      verifiedName?: string | null
+      qualityRating?: string | null
+      approvedCount?: number
+      issueCount?: number
+      templateCheckError?: string
+      templateAudit?: Array<{
+        id: string
+        name: string
+        metaTemplateName: string
+        expectedLanguage: string
+        expectedCategory: string
+        expectedParams: number
+        status: string
+        metaLanguage?: string
+        metaCategory?: string
+      }>
+    }
+  } | null>(null)
   const [blockers, setBlockers] = useState<string[]>([])
 
   // Migration state
@@ -104,10 +136,55 @@ export default function SettingsPage() {
     }
   }
 
+  const fetchWhatsAppStatus = async (live = false, showToast = false) => {
+    setWhatsappChecking(true)
+    try {
+      const res = await fetch(live ? '/api/whatsapp/status?live=1' : '/api/whatsapp/status', {
+        cache: 'no-store',
+      })
+      const data = await res.json().catch(() => null)
+      if (res.ok && data) {
+        setWhatsappStatus(data)
+        if (showToast) {
+          if (!data.configured) {
+            toast.info('WhatsApp Not Configured on Server', {
+              description: 'Set WHATSAPP_PHONE_NUMBER_ID and WHATSAPP_ACCESS_TOKEN on Vercel.',
+            })
+          } else if (data.liveCheck?.ok) {
+            toast.success('Meta WhatsApp API Verified', {
+              description: `${data.liveCheck.displayPhoneNumber || 'Phone connected'} · ${
+                typeof data.liveCheck.approvedCount === 'number'
+                  ? `${data.liveCheck.approvedCount}/${data.catalogCount} templates approved`
+                  : 'Credentials valid'
+              }`,
+            })
+          } else if (data.liveCheck && !data.liveCheck.ok) {
+            toast.error('Meta Token / Credential Error', {
+              description: data.liveCheck.error || 'Meta Graph API rejected credentials.',
+            })
+          }
+        }
+      } else if (showToast) {
+        toast.error('Unable to Check WhatsApp Status', {
+          description: data?.error || `HTTP ${res.status}`,
+        })
+      }
+    } catch (err: any) {
+      if (showToast) {
+        toast.error('WhatsApp Status Check Failed', {
+          description: err?.message || 'Network error reaching /api/whatsapp/status',
+        })
+      }
+    } finally {
+      setWhatsappChecking(false)
+    }
+  }
+
   useEffect(() => {
     refreshData()
     syncSettingsFromRemote().then(() => refreshData())
     fetchLiveAdmsStatus(false)
+    fetchWhatsAppStatus(false, false)
     const handleUpdate = () => refreshData()
     window.addEventListener('dna360_settings_updated', handleUpdate)
     return () => window.removeEventListener('dna360_settings_updated', handleUpdate)
@@ -501,12 +578,80 @@ export default function SettingsPage() {
                 </div>
               </div>
 
-              <div className="p-4 rounded-[var(--r-md)] bg-[var(--surface-2)] border border-[var(--line)] space-y-2">
-                <div className="flex items-center justify-between">
+              <div className="p-4 rounded-[var(--r-md)] bg-[var(--surface-2)] border border-[var(--line)] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
                   <span className="font-ui font-semibold text-xs text-[var(--ink)]">WhatsApp Business API</span>
-                  <Badge status="ok" size="sm">Connected</Badge>
+                  {whatsappStatus?.liveCheck?.ok ? (
+                    <Badge status="ok" size="sm">Meta API Verified</Badge>
+                  ) : whatsappStatus?.liveCheck && !whatsappStatus.liveCheck.ok ? (
+                    <Badge status="bad" size="sm">Token Error</Badge>
+                  ) : whatsappStatus?.configured ? (
+                    <Badge status="pending" size="sm">Env Configured</Badge>
+                  ) : (
+                    <Badge status="warn" size="sm">Not Configured</Badge>
+                  )}
                 </div>
-                <p className="font-ui text-xs text-[var(--muted)]">Automated payment receipt & OTP delivery via Gupshup / Meta.</p>
+                <p className="font-ui text-xs text-[var(--muted)]">
+                  {whatsappStatus?.liveCheck?.ok
+                    ? `${whatsappStatus.liveCheck.verifiedName || 'DNA 360'} · ${whatsappStatus.liveCheck.displayPhoneNumber || ''}${
+                        typeof whatsappStatus.liveCheck.approvedCount === 'number'
+                          ? ` · ${whatsappStatus.liveCheck.approvedCount}/${whatsappStatus.catalogCount} Templates Approved`
+                          : ''
+                      }`
+                    : whatsappStatus?.liveCheck && !whatsappStatus.liveCheck.ok
+                    ? whatsappStatus.liveCheck.error
+                    : whatsappStatus?.configured
+                    ? `Phone ID ${whatsappStatus.phoneNumberIdMasked || 'set'} · Run live check to verify token & templates.`
+                    : 'Missing WHATSAPP_PHONE_NUMBER_ID or WHATSAPP_ACCESS_TOKEN on server (simulation mode).'}
+                </p>
+                {whatsappStatus?.liveCheck?.templateCheckError && (
+                  <p className="font-ui text-[11px] text-amber-300">
+                    Template check warning: {whatsappStatus.liveCheck.templateCheckError}
+                  </p>
+                )}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  loading={whatsappChecking}
+                  onClick={() => fetchWhatsAppStatus(true, true)}
+                  icon={<RefreshCw className="w-3.5 h-3.5" />}
+                >
+                  Verify Live Meta &amp; 11 Templates
+                </Button>
+                {whatsappStatus?.liveCheck?.templateAudit && whatsappStatus.liveCheck.templateAudit.length > 0 && (
+                  <div className="pt-2 border-t border-[var(--line)] grid grid-cols-1 gap-1.5 max-h-60 overflow-y-auto">
+                    {whatsappStatus.liveCheck.templateAudit.map((tpl) => {
+                      const statusType =
+                        tpl.status === 'APPROVED'
+                          ? 'ok'
+                          : tpl.status === 'PENDING' || tpl.status === 'LANGUAGE_MISMATCH' || tpl.status === 'IN_APPEAL'
+                          ? 'warn'
+                          : 'bad'
+                      return (
+                        <div
+                          key={tpl.id}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-mono text-[10.5px] text-[var(--ink)] truncate">
+                              {tpl.metaTemplateName}
+                            </p>
+                            <p className="font-ui text-[10px] text-[var(--muted)]">
+                              lang: {tpl.expectedLanguage}
+                              {tpl.metaLanguage && tpl.metaLanguage !== tpl.expectedLanguage
+                                ? ` (Meta: ${tpl.metaLanguage})`
+                                : ''}
+                            </p>
+                          </div>
+                          <Badge status={statusType} size="sm">
+                            {tpl.status}
+                          </Badge>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="p-4 rounded-[var(--r-md)] bg-[var(--surface-2)] border border-[var(--line)] space-y-2">

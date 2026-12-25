@@ -123,7 +123,7 @@ export default function PtPackBurndown() {
           isOpen={waModalOpen}
           onClose={() => setWaModalOpen(false)}
           recipient={activeRecipient}
-          defaultTemplateCategory="PT_UPSELL"
+          defaultTemplateCategory="RENEWAL"
         />
       )}
     </>

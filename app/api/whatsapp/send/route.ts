@@ -91,6 +91,13 @@ export async function POST(req: NextRequest) {
     // If Meta credentials exist, call Meta Graph API
     if (phoneId && accessToken) {
       const metaParameters = buildMetaTemplateParameters(template, variables)
+      const hasEmptyParam = metaParameters.some((p) => !String(p.text ?? '').trim())
+      if (hasEmptyParam) {
+        return NextResponse.json(
+          { error: `All template parameters for '${template.metaTemplateName}' must be non-empty.` },
+          { status: 400 }
+        )
+      }
 
       const payload = {
         messaging_product: 'whatsapp',
@@ -127,11 +134,27 @@ export async function POST(req: NextRequest) {
 
       if (!metaRes.ok) {
         console.error('Meta WhatsApp Cloud API Error:', metaData)
+        const metaErrorCode = metaData?.error?.code
+        let friendlyError =
+          metaData?.error?.message ||
+          'Meta WhatsApp Cloud API rejected the outbound message.'
+
+        if (metaErrorCode === 190) {
+          friendlyError =
+            'Meta access token expired or invalid. Generate a Permanent System User Token in Meta Business Suite and update WHATSAPP_ACCESS_TOKEN.'
+        } else if (metaErrorCode === 131042) {
+          friendlyError =
+            'Meta WhatsApp billing payment method missing or unfunded. Add funds/card in Meta WhatsApp Manager → Billing.'
+        } else if (metaErrorCode === 132001) {
+          friendlyError = `Template '${template.metaTemplateName}' (language: ${template.language}) does not exist or is not approved in Meta WhatsApp Manager.`
+        } else if (metaErrorCode === 132000) {
+          friendlyError = `Template parameter count mismatch for '${template.metaTemplateName}'.`
+        }
+
         return NextResponse.json(
           {
-            error:
-              metaData?.error?.message ||
-              'Meta WhatsApp Cloud API rejected the outbound message.',
+            error: friendlyError,
+            metaErrorCode,
             metaError: metaData?.error,
           },
           { status: 502 }

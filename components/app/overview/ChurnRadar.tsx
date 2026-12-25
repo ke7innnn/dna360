@@ -111,7 +111,7 @@ export default function ChurnRadar() {
           isOpen={waModalOpen}
           onClose={() => setWaModalOpen(false)}
           recipient={activeRecipient}
-          defaultTemplateCategory="CHURN_WINBACK"
+          defaultTemplateCategory="MARKETING"
         />
       )}
     </>

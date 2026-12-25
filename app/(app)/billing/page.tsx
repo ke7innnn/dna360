@@ -377,7 +377,7 @@ function BillingPageContent() {
           recipient={{
             memberId: whatsAppTargetInvoice.memberId || 'mem_billing',
             memberName: whatsAppTargetInvoice.memberName || 'Customer',
-            phone: whatsAppTargetInvoice.memberPhone || '+919820011111',
+            phone: whatsAppTargetInvoice.memberPhone || '',
             dueAmount: formatINR(whatsAppTargetInvoice.grandTotalMinor || 0),
             memberCode: whatsAppTargetInvoice.invoiceNumber,
           }}
