@@ -144,7 +144,7 @@ export default function MemberBottomTabs({
       action: () => {
         setSideMenuOpen(false)
         const resolved = trainerName ? getTrainerContactForMember(trainerName) : null
-        const rawPhone = trainerPhone || resolved?.phone || '+919820036000'
+        const rawPhone = trainerPhone || resolved?.phone || '+918422824228'
         const digits = rawPhone.replace(/\D/g, '')
         const msg = encodeURIComponent(
           `Hi ${trainerName || 'DNA 360 Coaching Desk'}, checking in${memberCode ? ` (${memberCode})` : ''} from DNA 360.`

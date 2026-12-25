@@ -248,11 +248,14 @@ export async function callEbioServerSoap(
  */
 export async function esslUnlockDoor(
   deviceCode?: string,
-  customConfig?: Partial<EsslConfig>
+  customConfig?: Partial<EsslConfig>,
+  options?: { skipMemoryQueue?: boolean }
 ): Promise<EsslSoapCallResult> {
   const cfg = { ...DEFAULT_ESSL_CONFIG, ...customConfig }
   const targetSerial = deviceCode || cfg.deviceCode
-  queueAdmsCommand(targetSerial, 'AC_UNLOCK')
+  if (!options?.skipMemoryQueue) {
+    queueAdmsCommand(targetSerial, 'AC_UNLOCK')
+  }
   return callEbioServerSoap(
     'DeviceCommand_UnlockDoor',
     {

@@ -202,7 +202,7 @@ export async function POST(req: NextRequest) {
     let lookupKey = rawIdentifier
     if (rawIdentifier.startsWith('DNA360:')) {
       const qrResult = validateAndConsumeQrToken(rawIdentifier)
-      if (!qrResult.valid && !rawIdentifier.startsWith('DNA360:MEMBER:')) {
+      if (!qrResult.valid) {
         const deniedEntry: AccessLogEntry = {
           id: `acc_essl_${Date.now()}`,
           timestamp: new Date().toISOString(),
@@ -382,6 +382,53 @@ export async function POST(req: NextRequest) {
         doorUnlocked: false,
         employeeCode: rawIdentifier,
         reason: unknownEntry.reason,
+      })
+    }
+
+    // Check if this is an EXIT (check-out) punch — log cleanly without re-unlocking entry door or double-counting streak
+    const isExitPunch = String(payload.Direction || payload.direction || '').toUpperCase() === 'OUT'
+    if (isExitPunch) {
+      const exitEntry: AccessLogEntry = {
+        id: `acc_essl_out_${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        memberId: matchedMember.id,
+        memberName: matchedMember.name,
+        memberPhone: matchedMember.phone,
+        memberCode: matchedMember.member_code,
+        gateId: deviceCode === cfg.secondaryDeviceCode ? 'gate_pow_02' : 'gate_pow_01',
+        gateName:
+          deviceCode === cfg.secondaryDeviceCode
+            ? `Gate 2 - Steam & Locker (${deviceCode})`
+            : `Gate 1 - Main eSSL Door (${deviceCode})`,
+        scanType,
+        decision: 'GRANTED',
+        reason: `Exit check-out recorded (${deviceCode})`,
+      }
+
+      await prisma.coachNote
+        .upsert({
+          where: { id: exitEntry.id },
+          create: {
+            id: exitEntry.id,
+            authorId: 'ACCESS_LOG',
+            memberId: matchedMember.id,
+            body: JSON.stringify(exitEntry),
+          },
+          update: { body: JSON.stringify(exitEntry) },
+        })
+        .catch(() => {})
+
+      return NextResponse.json({
+        StatusCode: '200',
+        Message: 'Success',
+        status: 'exit_recorded',
+        direction: 'OUT',
+        doorUnlocked: false,
+        memberId: matchedMember.id,
+        memberCode: matchedMember.member_code,
+        memberName: matchedMember.name,
+        deviceCode,
+        reason: exitEntry.reason,
       })
     }
 

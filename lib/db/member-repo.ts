@@ -1,6 +1,8 @@
 import { prisma } from '@/lib/prisma'
 import { toLocalDateStr, parseLocalDate } from '@/lib/dates'
 import { getStoredPlans } from '@/lib/billing'
+import { DEFAULT_ESSL_CONFIG } from '@/lib/essl'
+import { queueAdmsCommandPersistent, buildAdmsUserSyncCommand } from '@/lib/essl-adms-store'
 
 function addMonthsLocal(base: Date, months: number): Date {
   const d = new Date(base.getFullYear(), base.getMonth() + months, base.getDate())
@@ -98,9 +100,10 @@ export async function applyPlanPurchaseInDb(params: {
 
     const ptCount = matchedPlan.ptSessionsCount || 0
 
-    return await prisma.$transaction(async tx => {
+    const result = await prisma.$transaction(async tx => {
       let membership
       if (existing) {
+        const hasSessionPool = ptCount > 0 || existing.sessionsTotal !== null
         membership = await tx.membership.update({
           where: { id: existing.id },
           data: {
@@ -108,8 +111,8 @@ export async function applyPlanPurchaseInDb(params: {
             expiryDate: newExpiry,
             amountPaid: existing.amountPaid + BigInt(amountMinor),
             invoiceId: invoiceId || existing.invoiceId,
-            sessionsTotal: (existing.sessionsTotal || 0) + ptCount,
-            sessionsRemaining: (existing.sessionsRemaining || 0) + ptCount,
+            sessionsTotal: hasSessionPool ? (existing.sessionsTotal || 0) + ptCount : null,
+            sessionsRemaining: hasSessionPool ? (existing.sessionsRemaining || 0) + ptCount : null,
           },
         })
       } else {
@@ -147,9 +150,22 @@ export async function applyPlanPurchaseInDb(params: {
 
       return membership
     })
+
+    // Sync renewed expiry to eSSL ADMS door queue asynchronously
+    queueAdmsCommandPersistent(
+      DEFAULT_ESSL_CONFIG.deviceCode,
+      buildAdmsUserSyncCommand({
+        memberCode: member.memberCode,
+        name: member.name,
+        expiryFrom: todayStr,
+        expiryTo: newExpiry,
+      })
+    ).catch(() => {})
+
+    return result
   } catch (err) {
     console.error('Failed to apply plan purchase in DB:', err)
-    return null
+    throw err
   }
 }
 
@@ -165,6 +181,14 @@ export async function recordPaymentInDb(params: {
     if (process.env.NODE_ENV === 'test' || invoiceId.startsWith('inv_test_')) {
       return null
     }
+    // Idempotency guard: return existing payment if transactionRef already settled
+    const existingPayment = await prisma.payment.findFirst({
+      where: { transactionRef },
+    })
+    if (existingPayment) {
+      return existingPayment
+    }
+
     const paymentId = `pay_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`
 
     // Ensure invoice exists in DB or create properly tax-split invoice
@@ -182,7 +206,7 @@ export async function recordPaymentInDb(params: {
       await prisma.invoice.create({
         data: {
           id: invoiceId,
-          invoiceNumber: `DNA/${new Date().getFullYear()}-${String((new Date().getFullYear() + 1) % 100).padStart(2, '0')}/${Date.now().toString().slice(-4)}`,
+          invoiceNumber: `DNA/${new Date().getFullYear()}-${String((new Date().getFullYear() + 1) % 100).padStart(2, '0')}/${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
           memberId,
           memberName: member?.name || 'Member',
           memberPhone: member?.phone || '',
@@ -225,6 +249,6 @@ export async function recordPaymentInDb(params: {
     })
   } catch (err) {
     console.error('Failed to record payment in DB:', err)
-    return null
+    throw err
   }
 }

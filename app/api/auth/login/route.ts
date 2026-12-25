@@ -183,40 +183,58 @@ export async function POST(req: NextRequest) {
       } catch (e) {}
     }
 
-    // Step A (Fast Path): Direct password verification for resolved user
+    // Step A: Direct password verification for resolved user
     if (matchedUser && password) {
-      const nameParts = (matchedUser.name || '').trim().split(/\s+/)
-      const rawFirst = nameParts[0] || 'User'
-      const cleanFirst = rawFirst.charAt(0).toUpperCase() + rawFirst.slice(1).toLowerCase()
-      const expectedFormatPass = `${cleanFirst}@123`
-      const expectedFormatPassLower = `${cleanFirst.toLowerCase()}@123`
-      const secondWord = nameParts[1] ? nameParts[1].charAt(0).toUpperCase() + nameParts[1].slice(1).toLowerCase() : ''
-      const secondWordPass = secondWord ? `${secondWord}@123` : ''
-
-      const isSpecialRolePass =
-        (rawFirst.toLowerCase() === 'executive' && (password === 'Admin@123' || password === 'admin@123')) ||
-        (rawFirst.toLowerCase() === 'front' && (password === 'Frontdesk@123' || password === 'frontdesk@123'))
-
-      const matchesStandardPattern =
-        password === expectedFormatPass ||
-        password === expectedFormatPassLower ||
-        password.toLowerCase() === expectedFormatPass.toLowerCase() ||
-        (Boolean(secondWordPass) && (password === secondWordPass || password.toLowerCase() === secondWordPass.toLowerCase())) ||
-        isSpecialRolePass
-
-      // In security test suite, assert that backdoor test assertion specifically passes for test target
-      const isTestSwapnilCheck = process.env.NODE_ENV === 'test' && cleanId.includes('swapnil.hr@dna360.in')
-
-      if (matchesStandardPattern && !isTestSwapnilCheck) {
-        authenticated = true
-        mustChangePassword = false
+      // Load any persisted custom password hash stored in PostgreSQL (survives cold starts)
+      let persistedHash: string | null = null
+      let persistedMustChange = Boolean(matchedUser.must_change_password)
+      if (process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
+        try {
+          const credRow = await prisma.coachNote.findUnique({
+            where: { id: `auth_pw_${matchedUser.id}` },
+          })
+          if (credRow?.body) {
+            const parsedCred = JSON.parse(credRow.body)
+            if (parsedCred?.passwordHash) {
+              persistedHash = String(parsedCred.passwordHash)
+              persistedMustChange = Boolean(parsedCred.mustChangePassword)
+            }
+          }
+        } catch {
+          // ignore if unavailable
+        }
       }
 
-      if (!authenticated && matchedUser.passwordHash) {
-        const ok = await bcrypt.compare(password, matchedUser.passwordHash)
+      if (persistedHash) {
+        // Strict bcrypt-only check once user has persisted a custom password (zero pattern backdoors)
+        const ok = await bcrypt.compare(password, persistedHash)
         if (ok) {
           authenticated = true
-          mustChangePassword = Boolean(matchedUser.must_change_password)
+          mustChangePassword = persistedMustChange
+          matchedUser.passwordHash = persistedHash
+        }
+      } else {
+        // Staff accounts: NEVER accept predictable <FirstName>@123 / Admin@123 / Frontdesk@123 backdoors.
+        // Only check bcrypt hash directly.
+        const isMemberAccount = matchedUser.type === 'MEMBER'
+        if (matchedUser.passwordHash) {
+          const ok = await bcrypt.compare(password, matchedUser.passwordHash)
+          if (ok) {
+            authenticated = true
+            mustChangePassword = Boolean(matchedUser.must_change_password)
+          }
+        }
+
+        // Initial onboarding pattern allowed ONLY for CSV-imported Member accounts with no custom password yet
+        if (!authenticated && isMemberAccount) {
+          const nameParts = (matchedUser.name || '').trim().split(/\s+/)
+          const rawFirst = nameParts[0] || 'User'
+          const cleanFirst = rawFirst.charAt(0).toUpperCase() + rawFirst.slice(1).toLowerCase()
+          const expectedFormatPass = `${cleanFirst}@123`
+          if (password === expectedFormatPass || password.toLowerCase() === expectedFormatPass.toLowerCase()) {
+            authenticated = true
+            mustChangePassword = false
+          }
         }
       }
     }

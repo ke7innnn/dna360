@@ -76,12 +76,16 @@ export default function MemberOnboardingModal({
 
   const [loading, setLoading] = useState(false)
 
-  const executeCompleteOnboarding = (paymentRef?: string, chosenMode?: string) => {
+  const executeCompleteOnboarding = (
+    paymentRef?: string,
+    chosenMode?: string,
+    existingInvoice?: { id: string; invoiceNumber: string }
+  ) => {
     const todayStr = new Date().toISOString().slice(0, 10)
     const endDateObj = new Date()
     endDateObj.setDate(endDateObj.getDate() + selectedPlan.validityDays)
     const expiryDate = endDateObj.toISOString().slice(0, 10)
-    const invoiceNumber = getNextInvoiceNumber()
+    const invoiceNumber = existingInvoice?.invoiceNumber || getNextInvoiceNumber()
 
     const member = createMember({
       first_name: firstName.trim(),
@@ -126,7 +130,7 @@ export default function MemberOnboardingModal({
           discount_approved_by: null,
           tax_rate: 0.05,
           status: 'active',
-          invoice_id: `inv_${Date.now()}`,
+          invoice_id: existingInvoice?.id || `inv_${Date.now()}`,
           invoice_number: invoiceNumber,
           sales_rep_id: 'usr_fc_01',
           sales_rep_name: salesRep,
@@ -170,20 +174,45 @@ export default function MemberOnboardingModal({
       assigned_trainer_name: null,
     })
 
-    // Issue legal GST Tax Invoice & ledger entry
+    // Issue legal GST Tax Invoice & ledger entry (unless settling an already-issued pending Razorpay invoice)
     try {
       const validPaymentMethod = (chosenMode as any) || (paymentRef ? 'UPI' : paymentMode)
-      recordMembershipInvoice({
-        memberId: member.id,
-        memberName: member.name,
-        memberPhone: member.phone,
-        memberEmail: member.email || undefined,
-        productName: selectedPlan.name,
-        totalInclusiveMinor: netInclusiveMinor,
-        paymentMethod: validPaymentMethod,
-        invoiceNumber,
-        paymentReference: paymentRef,
-      })
+      if (existingInvoice) {
+        const { getStoredInvoices, saveInvoices } = require('@/lib/billing')
+        const all = getStoredInvoices()
+        const idx = all.findIndex((inv: any) => inv.id === existingInvoice.id)
+        if (idx >= 0) {
+          all[idx].memberId = member.id
+          all[idx].memberName = member.name
+          all[idx].memberPhone = member.phone
+          all[idx].memberEmail = member.email || undefined
+          all[idx].status = 'paid'
+          all[idx].paidAmountMinor = netInclusiveMinor
+          all[idx].dueAmountMinor = 0
+          all[idx].payments = [
+            {
+              id: `pay_${Date.now()}`,
+              mode: validPaymentMethod,
+              amountMinor: netInclusiveMinor,
+              transactionRef: paymentRef,
+              recordedAt: new Date().toISOString(),
+            },
+          ]
+          saveInvoices(all)
+        }
+      } else {
+        recordMembershipInvoice({
+          memberId: member.id,
+          memberName: member.name,
+          memberPhone: member.phone,
+          memberEmail: member.email || undefined,
+          productName: selectedPlan.name,
+          totalInclusiveMinor: netInclusiveMinor,
+          paymentMethod: validPaymentMethod,
+          invoiceNumber,
+          paymentReference: paymentRef,
+        })
+      }
     } catch (invErr) {
       console.error('Failed to issue billing tax invoice for new onboarding:', invErr)
     }
@@ -269,7 +298,10 @@ export default function MemberOnboardingModal({
             })
             return
           }
-          executeCompleteOnboarding(paymentData.razorpay_payment_id, 'UPI')
+          executeCompleteOnboarding(paymentData.razorpay_payment_id, 'UPI', {
+            id: pendingInv.id,
+            invoiceNumber: pendingInv.invoiceNumber,
+          })
           toast.success('Razorpay Payment Verified', {
             description: `Payment ID: ${paymentData.razorpay_payment_id}`,
           })

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getServerSession } from '@/lib/server-auth'
 import { requireCapability } from '@/lib/auth'
+import { hit } from '@/lib/rate-limit'
 import { SEEDED_MEMBERS } from '@/lib/members'
 import { evaluateCheckIn } from '@/lib/checkin'
 import {
@@ -189,17 +190,37 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      // Rate-limit member self-unlocks to prevent remote spam (max 3 per 2 minutes)
+      if (!isStaffGateOperator && isMemberSelfCheckin) {
+        const rate = await hit(`door_unlock:${session.user.id}`, 3, 2 * 60 * 1000)
+        if (!rate.allowed) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: 'Too many door unlock attempts. Please wait a minute and try again.',
+            },
+            { status: 429, headers: { 'Retry-After': String(rate.retryAfterSec) } }
+          )
+        }
+      }
+
       const targetDevice =
         body.gateId === 'gate_pow_02' && cfg.secondaryDeviceCode
           ? cfg.secondaryDeviceCode
           : body.deviceCode || cfg.deviceCode
 
-      const [admsQueued, result] = await Promise.all([
+      const [admsStatus, admsQueued, result] = await Promise.all([
+        getAdmsDeviceStatus(targetDevice),
         queueAdmsCommandPersistent(targetDevice, 'AC_UNLOCK'),
-        esslUnlockDoor(targetDevice, cfg),
+        esslUnlockDoor(targetDevice, cfg, { skipMemoryQueue: true }),
       ])
+      const doorOnline = Boolean(
+        admsStatus.online || (result.mode === 'LIVE_SOAP' && result.success)
+      )
       return NextResponse.json({
         success: result.success,
+        doorOnline,
+        mode: result.mode,
         action: 'UNLOCK_DOOR',
         deviceCode: targetDevice,
         admsCommandId: admsQueued.id,
@@ -213,6 +234,21 @@ export async function POST(req: NextRequest) {
         { error: 'Forbidden: Staff capability required for eBioServer provisioning' },
         { status: 403 }
       )
+    }
+
+    // 1b. UNLOCK_ALL / LOCK_ALL — Staff Emergency Gate Controls
+    if (action === 'UNLOCK_ALL' || action === 'LOCK_ALL') {
+      const devices = [cfg.deviceCode, cfg.secondaryDeviceCode].filter(Boolean) as string[]
+      const cmd = action === 'UNLOCK_ALL' ? 'AC_UNLOCK' : 'AC_LOCK'
+      for (const sn of devices) {
+        await queueAdmsCommandPersistent(sn, cmd)
+      }
+      return NextResponse.json({
+        success: true,
+        action,
+        devices,
+        command: cmd,
+      })
     }
 
     // 2. SYNC_MEMBER — Push member code, name, and validity dates (`UpdateEmployeewithExpiryDates`)
@@ -328,7 +364,7 @@ export async function POST(req: NextRequest) {
           include: {
             memberships: { where: { status: 'active' }, orderBy: { expiryDate: 'desc' } },
           },
-          take: 50,
+          take: 2000,
         })
         .catch(() => [])
 
@@ -342,9 +378,10 @@ export async function POST(req: NextRequest) {
         }))
 
       let lastSoap = null
-      for (const m of syncTargets.slice(0, 15)) {
+      for (let i = 0; i < syncTargets.length; i++) {
+        const m = syncTargets[i]
         await queueAdmsCommandPersistent(cfg.deviceCode, buildAdmsUserSyncCommand(m))
-        if (syncTargets.indexOf(m) < 5) {
+        if (i < 5) {
           lastSoap = await esslSyncMemberWithExpiry(m, cfg)
         }
       }
@@ -373,7 +410,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         action: 'SYNC_ALL_MEMBERS',
-        syncedCount: Math.min(syncTargets.length, 15),
+        syncedCount: syncTargets.length,
         lastSyncAt: updatedCfg.lastSyncAt,
         soap: lastSoap,
       })

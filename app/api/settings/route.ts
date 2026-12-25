@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { getServerSession } from '@/lib/server-auth'
+import { getServerSession, SESSION_COOKIE_NAME } from '@/lib/server-auth'
 import { requireCapability, SEEDED_USERS, CLUB_ID_POWAI } from '@/lib/auth'
 import { ROLE_CAPS } from '@/config/permissions'
 import { memorySessions } from '@/lib/session-store'
+import crypto from 'crypto'
 
 export const dynamic = 'force-dynamic'
 
@@ -20,16 +21,22 @@ export async function GET(req: NextRequest) {
       session.user.type === 'MEMBER' ||
       (session.user.role?.slug || '').toUpperCase() === 'MEMBER'
 
+    const canManageSettings = requireCapability(session.user, 'settings.manage')
+
     if (scope === 'all' || scope === 'config' || scope === 'products' || scope === 'roles' || scope === 'frontdesk') {
       const cfgRows = await prisma.coachNote.findMany({
         where: { authorId: 'CLUB_CONFIG' },
       })
       const configs: Record<string, any> = {}
-      const sensitiveMemberKeys = new Set(['bank', 'fd_pos_sales', 'fd_shifts', 'fd_lockers', 'essl_config'])
+      const sensitiveMemberKeys = new Set(['bank', 'bank_details', 'fd_pos_sales', 'fd_shifts', 'fd_lockers', 'essl_config'])
       for (const row of cfgRows) {
         try {
           const cleanKey = row.id.replace(/^cfg_/, '')
           if (isMember && sensitiveMemberKeys.has(cleanKey)) {
+            continue
+          }
+          // Strip plaintext eSSL credentials for any non-settings.manage caller
+          if (cleanKey === 'essl_config' && !canManageSettings) {
             continue
           }
           configs[cleanKey] = JSON.parse(row.body)
@@ -39,9 +46,13 @@ export async function GET(req: NextRequest) {
       }
       if (isMember) {
         delete configs.bank
+        delete configs.bank_details
         delete configs.fd_pos_sales
         delete configs.fd_shifts
         delete configs.fd_lockers
+        delete configs.essl_config
+      }
+      if (!canManageSettings) {
         delete configs.essl_config
       }
       result.configs = configs
@@ -127,6 +138,14 @@ export async function GET(req: NextRequest) {
           orderBy: { last_active_at: 'desc' },
           take: 50,
         })
+        const rawToken =
+          req.cookies.get(SESSION_COOKIE_NAME)?.value ||
+          req.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
+          ''
+        const currentTokenHash = rawToken
+          ? crypto.createHash('sha256').update(rawToken).digest('hex')
+          : ''
+
         result.sessions = dbSessions.map((s) => {
           const matchedUser = SEEDED_USERS.find((u) => u.id === s.user_id)
           const ua = s.user_agent || 'Web Client'
@@ -149,7 +168,7 @@ export async function GET(req: NextRequest) {
             location: 'Mumbai, IN',
             branchName: 'Powai Flagship',
             lastActiveAt: s.last_active_at.toISOString(),
-            isCurrent: s.user_id === session.user.id,
+            isCurrent: Boolean(currentTokenHash && s.token_hash === currentTokenHash),
           }
         })
       } catch {

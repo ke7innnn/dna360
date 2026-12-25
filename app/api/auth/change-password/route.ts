@@ -10,6 +10,7 @@ import {
 import { SEEDED_USERS, getRoleDefaultRedirect } from '@/lib/auth'
 import { logAuditEvent } from '@/lib/audit'
 import { getSupabaseAdmin } from '@/lib/supabase'
+import { prisma } from '@/lib/prisma'
 
 export const dynamic = 'force-dynamic'
 
@@ -48,11 +49,37 @@ export async function POST(req: NextRequest) {
 
     const user = session.user
 
+    // Load any persisted custom password hash from PostgreSQL
+    let effectiveHash = user.passwordHash || ''
+    if (process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
+      try {
+        const credRow = await prisma.coachNote.findUnique({
+          where: { id: `auth_pw_${user.id}` },
+        })
+        if (credRow?.body) {
+          const parsed = JSON.parse(credRow.body)
+          if (parsed?.passwordHash) {
+            effectiveHash = String(parsed.passwordHash)
+          }
+        }
+      } catch {
+        // ignore lookup issue
+      }
+    }
+
+    // Require currentPassword when user is NOT in mandatory first-login reset flow
+    if (!user.must_change_password && !currentPassword) {
+      return NextResponse.json(
+        { error: 'Current password is required.' },
+        { status: 400 }
+      )
+    }
+
     // Verify current password if provided and user has a recorded hash
-    if (user.passwordHash && currentPassword) {
-      const isCurrentValid = user.passwordHash.startsWith('$2')
-        ? await bcrypt.compare(currentPassword, user.passwordHash)
-        : currentPassword === user.passwordHash
+    if (effectiveHash && currentPassword) {
+      const isCurrentValid = effectiveHash.startsWith('$2')
+        ? await bcrypt.compare(currentPassword, effectiveHash)
+        : currentPassword === effectiveHash
 
       if (!isCurrentValid) {
         return NextResponse.json({ error: 'Current password is incorrect.' }, { status: 400 })
@@ -60,10 +87,10 @@ export async function POST(req: NextRequest) {
     }
 
     // Reject reuse of current password (§3.2)
-    if (user.passwordHash) {
-      const isReused = user.passwordHash.startsWith('$2')
-        ? await bcrypt.compare(newPassword, user.passwordHash)
-        : newPassword === user.passwordHash
+    if (effectiveHash) {
+      const isReused = effectiveHash.startsWith('$2')
+        ? await bcrypt.compare(newPassword, effectiveHash)
+        : newPassword === effectiveHash
 
       if (isReused) {
         return NextResponse.json(
@@ -75,6 +102,30 @@ export async function POST(req: NextRequest) {
 
     // Hash password with cost factor 12 before storing (§3.2)
     const hashedPassword = await bcrypt.hash(newPassword, 12)
+
+    // 0. Persist password hash to PostgreSQL so changes survive Vercel cold starts for staff & members
+    if (process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
+      await prisma.coachNote.upsert({
+        where: { id: `auth_pw_${user.id}` },
+        create: {
+          id: `auth_pw_${user.id}`,
+          authorId: 'AUTH_CREDENTIAL',
+          memberId: user.id,
+          body: JSON.stringify({
+            passwordHash: hashedPassword,
+            mustChangePassword: false,
+            updatedAt: new Date().toISOString(),
+          }),
+        },
+        update: {
+          body: JSON.stringify({
+            passwordHash: hashedPassword,
+            mustChangePassword: false,
+            updatedAt: new Date().toISOString(),
+          }),
+        },
+      })
+    }
 
     // 1. Update in Supabase Auth if admin client is available
     const supabaseAdmin = getSupabaseAdmin()

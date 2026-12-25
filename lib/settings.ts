@@ -39,7 +39,7 @@ export const SEEDED_PROFILE: BusinessProfile = {
   pan: 'AAICB3300R', // derived from GSTIN positions 3-12
   address: 'Knowledge Park, 502, Hiranandani Gardens, Mumbai Suburban, Maharashtra 400076',
   stateCode: '27', // Maharashtra
-  phone: '+919820036000',
+  phone: '+919324462384',
   email: 'info@dna360fitness.in',
   website: 'https://dna360fitness.in',
   currency: 'INR',
@@ -54,7 +54,7 @@ export const SEEDED_BRANCHES: BranchConfig[] = [
     name: 'Hiranandani Gardens, Powai',
     code: 'POW',
     address: 'Knowledge Park, 502, Hiranandani Gardens, Mumbai Suburban, Maharashtra 400076',
-    phone: '+919820036000',
+    phone: '+919324462384',
     email: 'info@dna360fitness.in',
     capacity: 200,
     openingTime: '06:00',

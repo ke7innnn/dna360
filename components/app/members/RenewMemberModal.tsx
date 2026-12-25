@@ -66,7 +66,11 @@ export default function RenewMemberModal({
   const parsedSessions = customSessions.trim() !== '' ? Math.max(0, parseInt(customSessions, 10) || 0) : (selectedPlan.session_count || null)
   const chosenTrainer = trainers.find((t) => t.id === selectedTrainerId)
 
-  const processRenewal = (paymentRef?: string, chosenMode?: string) => {
+  const processRenewal = (
+    paymentRef?: string,
+    chosenMode?: string,
+    existingInvoice?: { id: string; invoiceNumber: string }
+  ) => {
     const todayStr = new Date().toISOString().slice(0, 10)
     const activationDate = customStartDate || todayStr
 
@@ -74,7 +78,7 @@ export default function RenewMemberModal({
     endDateObj.setDate(endDateObj.getDate() + (selectedPlan.validity_days || 365))
     const expiryDate = customExpiryDate || endDateObj.toISOString().slice(0, 10)
 
-    const invoiceNumber = getNextInvoiceNumber()
+    const invoiceNumber = existingInvoice?.invoiceNumber || getNextInvoiceNumber()
 
     const newMembership: MembershipRecord = {
       id: `ms_rnw_${Date.now()}`,
@@ -90,7 +94,7 @@ export default function RenewMemberModal({
       discount_approved_by: null,
       tax_rate: selectedPlan.tax_rate || 0.05,
       status: 'active',
-      invoice_id: `inv_rnw_${Date.now()}`,
+      invoice_id: existingInvoice?.id || `inv_rnw_${Date.now()}`,
       invoice_number: invoiceNumber,
       sales_rep_id: 'usr_fc_01',
       sales_rep_name: 'Rajesh Poojary',
@@ -143,7 +147,7 @@ export default function RenewMemberModal({
       ],
     })
 
-    // Issue legal GST Tax Invoice & ledger entry
+    // Issue legal GST Tax Invoice & ledger entry (unless settling an already-issued pending Razorpay invoice)
     try {
       const actualPaymentMethod: 'UPI' | 'Card' | 'Cash' | 'NetBanking' =
         chosenMode?.toLowerCase().includes('card')
@@ -154,17 +158,38 @@ export default function RenewMemberModal({
           ? 'NetBanking'
           : paymentMode
 
-      recordMembershipInvoice({
-        memberId: member.id,
-        memberName: member.name,
-        memberPhone: member.phone,
-        memberEmail: member.email || undefined,
-        productName: selectedPlan.name,
-        totalInclusiveMinor: netInclusiveMinor,
-        paymentMethod: actualPaymentMethod,
-        invoiceNumber,
-        paymentReference: paymentRef,
-      })
+      if (existingInvoice) {
+        const { getStoredInvoices, saveInvoices } = require('@/lib/billing')
+        const all = getStoredInvoices()
+        const idx = all.findIndex((inv: any) => inv.id === existingInvoice.id)
+        if (idx >= 0) {
+          all[idx].status = 'paid'
+          all[idx].paidAmountMinor = netInclusiveMinor
+          all[idx].dueAmountMinor = 0
+          all[idx].payments = [
+            {
+              id: `pay_rnw_${Date.now()}`,
+              mode: actualPaymentMethod,
+              amountMinor: netInclusiveMinor,
+              transactionRef: paymentRef,
+              recordedAt: new Date().toISOString(),
+            },
+          ]
+          saveInvoices(all)
+        }
+      } else {
+        recordMembershipInvoice({
+          memberId: member.id,
+          memberName: member.name,
+          memberPhone: member.phone,
+          memberEmail: member.email || undefined,
+          productName: selectedPlan.name,
+          totalInclusiveMinor: netInclusiveMinor,
+          paymentMethod: actualPaymentMethod,
+          invoiceNumber,
+          paymentReference: paymentRef,
+        })
+      }
     } catch (invErr) {
       console.error('Failed to issue billing tax invoice for renewal:', invErr)
     }
@@ -256,7 +281,10 @@ export default function RenewMemberModal({
             return
           }
 
-          processRenewal(rzpRes.razorpay_payment_id, 'Razorpay Live')
+          processRenewal(rzpRes.razorpay_payment_id, 'Razorpay Live', {
+            id: pendingInv.id,
+            invoiceNumber: pendingInv.invoiceNumber,
+          })
         },
         onDismiss: () => {
           setLoading(false)

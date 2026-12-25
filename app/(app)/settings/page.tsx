@@ -325,9 +325,10 @@ export default function SettingsPage() {
         throw new Error(data.error || 'Failed to initialize test payment order.')
       }
 
-      // 2. Launch Razorpay live checkout modal
+      // 2. Launch Razorpay live checkout modal (using server-returned keyId)
       await openRazorpayCheckout({
         orderId: data.orderId,
+        keyId: data.keyId,
         amountMinor: 100,
         name: 'DNA 360 Fitness',
         description: 'Gateway Live ₹1 Connectivity Verification',
@@ -336,11 +337,34 @@ export default function SettingsPage() {
           email: profile.email,
           contact: profile.phone,
         },
-        onSuccess: (paymentData) => {
-          setTestPaymentLoading(false)
-          toast.success('Live Payment Completed & Verified!', {
-            description: `Razorpay Payment ID: ${paymentData.razorpay_payment_id}. Funds routed to your merchant account.`,
-          })
+        onSuccess: async (paymentData) => {
+          try {
+            const vRes = await fetch('/api/razorpay/verify-payment', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                orderId: paymentData.razorpay_order_id,
+                paymentId: paymentData.razorpay_payment_id,
+                signature: paymentData.razorpay_signature,
+              }),
+            })
+            const vData = await vRes.json().catch(() => ({}))
+            if (!vRes.ok || !vData.verified) {
+              toast.error('Gateway Verification Failed', {
+                description: vData?.error || 'Signature could not be verified server-side.',
+              })
+              return
+            }
+            toast.success('Live Payment Completed & Verified!', {
+              description: `Razorpay Payment ID: ${paymentData.razorpay_payment_id}. Signature verified server-side.`,
+            })
+          } catch (vErr: any) {
+            toast.error('Verification Error', {
+              description: vErr?.message || 'Unable to verify payment signature.',
+            })
+          } finally {
+            setTestPaymentLoading(false)
+          }
         },
         onDismiss: () => {
           setTestPaymentLoading(false)
@@ -364,6 +388,22 @@ export default function SettingsPage() {
         title="Club Settings"
         description="Business legal entity, GSTIN registration, bank accounts, turnstile device endpoints, WhatsApp API, and data migration."
       />
+
+      {blockers.length > 0 && (
+        <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-3 text-xs font-ui text-amber-200">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <p className="font-semibold text-amber-300">
+              {blockers.length} Go-Live Configuration Item{blockers.length > 1 ? 's' : ''} Pending
+            </p>
+            <ul className="list-disc list-inside text-amber-200/80 space-y-0.5">
+              {blockers.map((b, i) => (
+                <li key={i}>{b}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
 
       {/* 2. Settings Tabs */}
       <Tabs value={activeTab} onValueChange={setActiveTab}>
@@ -391,14 +431,18 @@ export default function SettingsPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Input
                   label="Legal Business / Entity Name"
-                  value={profile.legalName}
-                  onChange={(e) => setProfile({ ...profile, legalName: e.target.value })}
+                  value={profile.legalEntityName || profile.legalName || ''}
+                  onChange={(e) =>
+                    setProfile({ ...profile, legalEntityName: e.target.value, legalName: e.target.value })
+                  }
                   required
                 />
                 <Input
                   label="Brand / Trading Name"
-                  value={profile.brandName}
-                  onChange={(e) => setProfile({ ...profile, brandName: e.target.value })}
+                  value={profile.clubName || profile.brandName || ''}
+                  onChange={(e) =>
+                    setProfile({ ...profile, clubName: e.target.value, brandName: e.target.value })
+                  }
                   required
                 />
               </div>
@@ -464,24 +508,95 @@ export default function SettingsPage() {
                 <Input
                   label="Turnstile Grace Period (Days)"
                   type="number"
-                  value={pendingConfig.gracePeriodDays}
-                  onChange={(e) => setPendingConfig({ ...pendingConfig, gracePeriodDays: parseInt(e.target.value, 10) || 7 })}
+                  value={pendingConfig.grace_period_days ?? pendingConfig.gracePeriodDays ?? 7}
+                  onChange={(e) => {
+                    const val = parseInt(e.target.value, 10) || 0
+                    setPendingConfig({ ...pendingConfig, grace_period_days: val, gracePeriodDays: val })
+                  }}
                   hint="Members can scan for X days after expiry before being blocked."
                 />
                 <Input
                   label="Max Freeze Days Allowed / Year"
                   type="number"
-                  value={pendingConfig.maxFreezeDaysPerYear}
+                  value={pendingConfig.maxFreezeDaysPerYear ?? 30}
                   onChange={(e) => setPendingConfig({ ...pendingConfig, maxFreezeDaysPerYear: parseInt(e.target.value, 10) || 30 })}
                   hint="Maximum cumulative hold per annual plan."
                 />
                 <Input
                   label="Complimentary Assessment Window"
                   type="number"
-                  value={pendingConfig.complimentaryWindowDays}
+                  value={pendingConfig.complimentaryWindowDays ?? 60}
                   onChange={(e) => setPendingConfig({ ...pendingConfig, complimentaryWindowDays: parseInt(e.target.value, 10) || 60 })}
                   hint="Validity for initial fitness assessment & massage."
                 />
+              </div>
+
+              <div className="pt-3 border-t border-[var(--line)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <Input
+                  label="Starting Invoice Number"
+                  type="number"
+                  placeholder="e.g. 1001"
+                  value={pendingConfig.starting_invoice_number ?? ''}
+                  onChange={(e) =>
+                    setPendingConfig({
+                      ...pendingConfig,
+                      starting_invoice_number: e.target.value ? parseInt(e.target.value, 10) : null,
+                    })
+                  }
+                  hint="DNA/YYYY-YY/XXXX sequence start"
+                />
+                <Input
+                  label="Reformer Pilates Bed Capacity"
+                  type="number"
+                  placeholder="e.g. 6"
+                  value={pendingConfig.reformer_capacity ?? ''}
+                  onChange={(e) =>
+                    setPendingConfig({
+                      ...pendingConfig,
+                      reformer_capacity: e.target.value ? parseInt(e.target.value, 10) : null,
+                    })
+                  }
+                  hint="Max beds per Pilates studio slot"
+                />
+                <div className="space-y-1.5">
+                  <label className="text-xs font-ui font-semibold text-[var(--ink-2)] block">
+                    PT Commission Basis
+                  </label>
+                  <select
+                    value={pendingConfig.pt_commission_basis || ''}
+                    onChange={(e) =>
+                      setPendingConfig({
+                        ...pendingConfig,
+                        pt_commission_basis: (e.target.value || null) as PendingConfig['pt_commission_basis'],
+                      })
+                    }
+                    className="w-full h-10 bg-[var(--surface-2)] border border-[var(--line)] text-[var(--ink)] text-xs rounded-lg px-3 focus:outline-none"
+                  >
+                    <option value="">Select basis...</option>
+                    <option value="gross">Gross (List Price)</option>
+                    <option value="net_of_gst">Net of GST</option>
+                    <option value="post_discount">Post Discount</option>
+                  </select>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-ui font-semibold text-[var(--ink-2)] block">
+                    PT Commission Trigger
+                  </label>
+                  <select
+                    value={pendingConfig.pt_commission_trigger || ''}
+                    onChange={(e) =>
+                      setPendingConfig({
+                        ...pendingConfig,
+                        pt_commission_trigger: (e.target.value || null) as PendingConfig['pt_commission_trigger'],
+                      })
+                    }
+                    className="w-full h-10 bg-[var(--surface-2)] border border-[var(--line)] text-[var(--ink)] text-xs rounded-lg px-3 focus:outline-none"
+                  >
+                    <option value="">Select trigger...</option>
+                    <option value="on_sale">On Package Sale</option>
+                    <option value="on_delivery">On Session Delivery</option>
+                  </select>
+                </div>
               </div>
 
               <div className="flex justify-end pt-3 border-t border-[var(--line)]">
@@ -509,30 +624,38 @@ export default function SettingsPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Input
                   label="Beneficiary Account Name"
-                  value={bankDetails.beneficiaryName}
+                  value={bankDetails.beneficiaryName || profile.legalEntityName || ''}
                   onChange={(e) => setBankDetails({ ...bankDetails, beneficiaryName: e.target.value })}
                   required
                 />
                 <Input
-                  label="Bank Name & Branch"
-                  value={bankDetails.bankName}
+                  label="Bank Name"
+                  value={bankDetails.bankName || ''}
                   onChange={(e) => setBankDetails({ ...bankDetails, bankName: e.target.value })}
                   required
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <Input
                   label="Current Account Number"
-                  value={bankDetails.accountNumber}
+                  value={bankDetails.accountNumber || ''}
                   onChange={(e) => setBankDetails({ ...bankDetails, accountNumber: e.target.value })}
                   required
                 />
                 <Input
                   label="IFSC Code"
-                  value={bankDetails.ifsc}
-                  onChange={(e) => setBankDetails({ ...bankDetails, ifsc: e.target.value })}
+                  value={bankDetails.ifscCode || bankDetails.ifsc || ''}
+                  onChange={(e) =>
+                    setBankDetails({ ...bankDetails, ifscCode: e.target.value, ifsc: e.target.value })
+                  }
                   required
+                />
+                <Input
+                  label="Branch Name"
+                  value={bankDetails.branchName || ''}
+                  onChange={(e) => setBankDetails({ ...bankDetails, branchName: e.target.value })}
+                  placeholder="e.g. Hiranandani Gardens, Powai"
                 />
               </div>
 
@@ -657,9 +780,15 @@ export default function SettingsPage() {
               <div className="p-4 rounded-[var(--r-md)] bg-[var(--surface-2)] border border-[var(--line)] space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-ui font-semibold text-xs text-[var(--ink)]">SMS Gateway (DLT)</span>
-                  <Badge status="ok" size="sm">Active</Badge>
+                  <Badge status={notifications.dltEntityId && notifications.dltSenderId ? 'pending' : 'warn'} size="sm">
+                    {notifications.dltEntityId && notifications.dltSenderId ? 'ID Saved' : 'Not Configured'}
+                  </Badge>
                 </div>
-                <p className="font-ui text-xs text-[var(--muted)]">Transactional SMS template approved on TRAI DLT portal.</p>
+                <p className="font-ui text-xs text-[var(--muted)]">
+                  {notifications.dltEntityId && notifications.dltSenderId
+                    ? `DLT Entity ${notifications.dltEntityId} · Adapter awaiting live SMS provider wiring.`
+                    : 'TRAI DLT entity & sender ID pending — SMS adapter is currently disabled.'}
+                </p>
               </div>
 
               <div className="p-4 rounded-[var(--r-md)] bg-[var(--surface-2)] border border-[var(--aurora-1)]/40 space-y-2">

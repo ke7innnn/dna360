@@ -3,6 +3,9 @@ import { getServerSession, destroyServerSession, SESSION_COOKIE_NAME } from '@/l
 import { logAuditEvent } from '@/lib/audit'
 import { getSupabaseAdmin } from '@/lib/supabase'
 import { getStoredMembers, updateMember } from '@/lib/members'
+import { hit } from '@/lib/rate-limit'
+import { DEFAULT_ESSL_CONFIG } from '@/lib/essl'
+import { queueAdmsCommandPersistent, buildAdmsBlockCommand } from '@/lib/essl-adms-store'
 
 export const dynamic = 'force-dynamic'
 
@@ -49,81 +52,175 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // Identify target member
-    let targetMemberId = memberId
-    const members = getStoredMembers()
-    const foundMember = members.find((m) =>
-      (memberId && m.id === memberId) ||
-      (memberEmail && m.email?.toLowerCase() === memberEmail) ||
-      (memberPhone && m.phone?.replace(/[^0-9]/g, '').endsWith(memberPhone.replace(/[^0-9]/g, '').slice(-10)))
-    )
+    // Unauthenticated public web form: log a verifiable request ONLY (never delete without identity proof!)
+    if (!session) {
+      const clientIp =
+        req.headers.get('x-forwarded-for')?.split(',')[0].trim() ||
+        req.headers.get('x-real-ip') ||
+        '127.0.0.1'
+      const rate = await hit(`del_req:${clientIp}`, 5, 60 * 60 * 1000)
+      if (!rate.allowed) {
+        return NextResponse.json(
+          { error: 'Too many deletion requests. Please try again later.' },
+          { status: 429, headers: { 'Retry-After': String(rate.retryAfterSec) } }
+        )
+      }
 
-    if (foundMember) {
-      targetMemberId = foundMember.id
-      const anonEmail = `deleted_${Date.now()}_${foundMember.email || 'user@dna360.in'}`
-      const anonPhone = `+9100000${Math.floor(10000 + Math.random() * 90000)}`
+      try {
+        const { prisma } = await import('@/lib/prisma')
+        const reqId = `inq_del_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+        await prisma.coachNote.create({
+          data: {
+            id: reqId,
+            authorId: 'CRM_INQUIRY',
+            memberId: 'SYSTEM_CLUB',
+            body: JSON.stringify({
+              id: reqId,
+              type: 'ACCOUNT_DELETION_REQUEST',
+              name: `Account Deletion Request (${memberEmail || memberPhone})`,
+              email: memberEmail || null,
+              phone: memberPhone || null,
+              reason,
+              source: 'Public Delete Account Web Form',
+              status: 'new',
+              notes: `Submitted from IP ${clientIp} at ${new Date().toISOString()} — identity verification required before erasure.`,
+              createdAt: new Date().toISOString(),
+            }),
+          },
+        })
+      } catch (dbErr) {
+        console.warn('Could not persist public deletion request:', dbErr)
+      }
+
+      logAuditEvent({
+        actor: {
+          id: 'public_request',
+          name: memberName,
+          email: memberEmail,
+          role: 'PublicUser',
+        },
+        action: 'DELETE',
+        entity: 'AccountDeletionRequest',
+        entityId: memberEmail || memberPhone || 'pending_verify',
+        branchId: 'pow',
+        branchName: 'Powai Flagship',
+        description: `Public account deletion request logged for identity verification (${memberEmail || memberPhone}).`,
+        userAgent: req.headers.get('user-agent') || 'Public Web Form',
+      })
+
+      return NextResponse.json({
+        success: true,
+        pendingVerification: true,
+        message:
+          'Your account deletion request has been logged for identity verification. Our team will verify ownership and complete erasure within 24 hours. For instant self-service deletion, sign in to the DNA 360 mobile app and tap Profile → Delete Account & Data.',
+        retentionNote: 'Statutory financial invoices are archived in accordance with Indian GST laws (Section 36 of CGST Act 2017).',
+        effectiveDate: new Date().toISOString(),
+      })
+    }
+
+    // Authenticated in-app deletion: ALWAYS target session.user.id ONLY (ignore forged body.memberId)
+    const targetMemberId = session.user.id
+    const members = getStoredMembers()
+    const foundLocalMember = members.find((m) => m.id === targetMemberId)
+    const anonEmail = `deleted_${Date.now()}_${targetMemberId}@deleted.dna360.in`
+    const anonPhone = `+9100000${Math.floor(10000 + Math.random() * 90000)}`
+    let blockedMemberCode: string | null = foundLocalMember?.member_code || null
+
+    if (foundLocalMember) {
       try {
         updateMember(targetMemberId, {
           status: 'inactive',
           email: anonEmail,
           phone: anonPhone,
+          name: 'Deleted Member',
+          first_name: 'Deleted',
+          last_name: 'Member',
         })
       } catch (err) {
-        console.warn('Failed to anonymize member record:', err)
+        console.warn('Failed to anonymize local member record:', err)
       }
+    }
 
-      try {
-        const { prisma } = await import('@/lib/prisma')
+    try {
+      const { prisma } = await import('@/lib/prisma')
+      const dbMember = await prisma.member.findFirst({
+        where: {
+          OR: [
+            { id: targetMemberId },
+            ...(memberEmail ? [{ email: { equals: memberEmail, mode: 'insensitive' as const } }] : []),
+          ],
+        },
+      })
+
+      const dbTargetId = dbMember?.id || targetMemberId
+      if (dbMember) {
+        blockedMemberCode = dbMember.memberCode
         await prisma.member.update({
-          where: { id: targetMemberId },
+          where: { id: dbTargetId },
           data: {
+            name: 'Deleted Member',
+            firstName: 'Deleted',
+            lastName: 'Member',
             status: 'inactive',
+            blacklisted: true,
+            blacklistReason: 'Account deleted by user',
             email: anonEmail,
             phone: anonPhone,
+            dob: null,
           },
         })
+      }
 
-        // Prevent Zombie Roster Appearances: cancel active/waitlisted class bookings & decrement bookedCount
-        const activeBookings = await prisma.classBooking.findMany({
+      // Cancel active/waitlisted class bookings & decrement counts
+      const activeBookings = await prisma.classBooking.findMany({
+        where: {
+          memberId: dbTargetId,
+          status: { in: ['confirmed', 'waitlisted'] },
+        },
+      })
+      if (activeBookings.length > 0) {
+        await prisma.classBooking.updateMany({
           where: {
-            memberId: targetMemberId,
+            memberId: dbTargetId,
             status: { in: ['confirmed', 'waitlisted'] },
           },
+          data: {
+            status: 'cancelled',
+            cancelledAt: new Date(),
+          },
         })
-        if (activeBookings.length > 0) {
-          await prisma.classBooking.updateMany({
-            where: {
-              memberId: targetMemberId,
-              status: { in: ['confirmed', 'waitlisted'] },
-            },
-            data: {
-              status: 'cancelled',
-              cancelledAt: new Date(),
-            },
-          })
-          for (const bk of activeBookings) {
-            if (bk.status === 'confirmed') {
-              await prisma.classSession.updateMany({
-                where: { id: bk.sessionId, bookedCount: { gt: 0 } },
-                data: { bookedCount: { decrement: 1 } },
-              })
-            } else if (bk.status === 'waitlisted') {
-              await prisma.classSession.updateMany({
-                where: { id: bk.sessionId, waitlistCount: { gt: 0 } },
-                data: { waitlistCount: { decrement: 1 } },
-              })
-            }
+        for (const bk of activeBookings) {
+          if (bk.status === 'confirmed') {
+            await prisma.classSession.updateMany({
+              where: { id: bk.sessionId, bookedCount: { gt: 0 } },
+              data: { bookedCount: { decrement: 1 } },
+            })
+          } else if (bk.status === 'waitlisted') {
+            await prisma.classSession.updateMany({
+              where: { id: bk.sessionId, waitlistCount: { gt: 0 } },
+              data: { waitlistCount: { decrement: 1 } },
+            })
           }
         }
-
-        // Archive active coaching programs so deleted member disappears from trainer active roster
-        await prisma.memberProgram.updateMany({
-          where: { memberId: targetMemberId, status: 'ACTIVE' },
-          data: { status: 'ARCHIVED', endDate: new Date() },
-        })
-      } catch (dbErr) {
-        console.warn('Supabase member anonymization notice:', dbErr)
       }
+
+      // Archive active coaching programs & purge personal body metrics/form checks/auth credential
+      await prisma.memberProgram.updateMany({
+        where: { memberId: dbTargetId, status: 'ACTIVE' },
+        data: { status: 'ARCHIVED', endDate: new Date() },
+      })
+      await prisma.bodyMetric.deleteMany({ where: { memberId: dbTargetId } }).catch(() => {})
+      await prisma.formCheck.deleteMany({ where: { memberId: dbTargetId } }).catch(() => {})
+      await prisma.coachNote.deleteMany({ where: { id: `auth_pw_${dbTargetId}` } }).catch(() => {})
+
+      if (blockedMemberCode) {
+        await queueAdmsCommandPersistent(
+          DEFAULT_ESSL_CONFIG.deviceCode,
+          buildAdmsBlockCommand(blockedMemberCode, 'Block')
+        ).catch(() => {})
+      }
+    } catch (dbErr) {
+      console.warn('Supabase member anonymization notice:', dbErr)
     }
 
     // Revoke all sessions in Supabase auth_sessions

@@ -66,14 +66,6 @@ export default function FreezeMemberModal({
         return
       }
 
-      addStaffNote(member.id, {
-        authorId: 'usr_mgr_sales_head',
-        authorName: approverName,
-        authorRole: 'Asst. Sales Head',
-        content: fullReason,
-        type: 'warning',
-      })
-
       toast.success(`Manager freeze override applied for ${member.name}`, {
         description: `Extended active membership by ${days} days under ${approverName}.`,
       })

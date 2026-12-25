@@ -26,19 +26,22 @@ const PT_SESSIONS_LOG_KEY = 'dna360_pt_session_logs'
 const COMMISSION_LEDGER_KEY = 'dna360_trainer_commission'
 const APPOINTMENTS_KEY = 'dna360_pt_appointments_v2'
 
+export const CLUB_WHATSAPP_DESK_PHONE = '+918422824228'
+export const CLUB_FRONT_DESK_PHONE = '+919324462384'
+
 export const SEEDED_TRAINERS = [
-  { id: 'usr_staff_03', name: 'Rajesh Poojary', role: 'Head Coach & Performance Specialist', phone: '+919820041001', pt_tier: 'super_elite' },
-  { id: 'usr_staff_04', name: 'Aftab Memon', role: 'Head Coach (K11 Diploma, CPR/AED)', phone: '+919820041002', pt_tier: 'super_elite' },
-  { id: 'usr_staff_05', name: 'Pramod Sawant', role: 'Personal Trainer & Conditioning Coach (IFSA)', phone: '+919820041003', pt_tier: 'premium' },
-  { id: 'usr_staff_06', name: 'Jateen Gaonkar', role: 'Personal Trainer & Hypertrophy Coach', phone: '+919820041004', pt_tier: 'premium' },
-  { id: 'usr_staff_07', name: 'Aditya Sarmalkar', role: 'Personal Trainer & Strength Coach', phone: '+919820041005', pt_tier: 'premium' },
-  { id: 'usr_staff_08', name: 'Vaibhav Gawade', role: 'Hypertrophy & CPR Specialist (K11)', phone: '+919820041006', pt_tier: 'premium' },
-  { id: 'usr_staff_09', name: 'Mohd Hussain Ansari', role: 'Functional & Mobility Coach', phone: '+919820041007', pt_tier: 'premium' },
-  { id: 'usr_tr_03', name: 'Hemant Shirke', role: 'Reformer Pilates & Power Yoga Lead (K11/ACSM)', phone: '+919820041008', pt_tier: 'elite' },
-  { id: 'usr_tr_04', name: 'Zeebran Shaikh', role: 'Functional & Strength Coach (PEFSA/IFSA)', phone: '+919820041009', pt_tier: 'elite' },
-  { id: 'usr_tr_05', name: 'Afzal Shah', role: 'Certified Personal Trainer & Sports Nutrition (ACSM)', phone: '+919820041010', pt_tier: 'elite' },
-  { id: 'usr_tr_06', name: 'Kunal Chavan', role: 'Sports Nutritionist & CPT (K11/ACSM)', phone: '+919820041011', pt_tier: 'elite' },
-  { id: 'usr_tr_07', name: 'Mandar Shirke', role: 'FMS & Powerlifting Expert (K11/ACSM)', phone: '+919820041012', pt_tier: 'elite' },
+  { id: 'usr_staff_03', name: 'Rajesh Poojary', role: 'Head Coach & Performance Specialist', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'super_elite' },
+  { id: 'usr_staff_04', name: 'Aftab Memon', role: 'Head Coach (K11 Diploma, CPR/AED)', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'super_elite' },
+  { id: 'usr_staff_05', name: 'Pramod Sawant', role: 'Personal Trainer & Conditioning Coach (IFSA)', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'premium' },
+  { id: 'usr_staff_06', name: 'Jateen Gaonkar', role: 'Personal Trainer & Hypertrophy Coach', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'premium' },
+  { id: 'usr_staff_07', name: 'Aditya Sarmalkar', role: 'Personal Trainer & Strength Coach', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'premium' },
+  { id: 'usr_staff_08', name: 'Vaibhav Gawade', role: 'Hypertrophy & CPR Specialist (K11)', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'premium' },
+  { id: 'usr_staff_09', name: 'Mohd Hussain Ansari', role: 'Functional & Mobility Coach', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'premium' },
+  { id: 'usr_tr_03', name: 'Hemant Shirke', role: 'Reformer Pilates & Power Yoga Lead (K11/ACSM)', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'elite' },
+  { id: 'usr_tr_04', name: 'Zeebran Shaikh', role: 'Functional & Strength Coach (PEFSA/IFSA)', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'elite' },
+  { id: 'usr_tr_05', name: 'Afzal Shah', role: 'Certified Personal Trainer & Sports Nutrition (ACSM)', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'elite' },
+  { id: 'usr_tr_06', name: 'Kunal Chavan', role: 'Sports Nutritionist & CPT (K11/ACSM)', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'elite' },
+  { id: 'usr_tr_07', name: 'Mandar Shirke', role: 'FMS & Powerlifting Expert (K11/ACSM)', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'elite' },
 ]
 
 export const SEEDED_PT_CLIENTS: PTClient[] = [

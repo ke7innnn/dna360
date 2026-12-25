@@ -67,7 +67,7 @@ export async function POST(req: NextRequest) {
           planId: remote.notes.planId,
           planTitle: remote.notes.planTitle,
         }
-        saveOrderMapping(orderId, orderRecord)
+        await saveOrderMapping(orderId, orderRecord)
       }
     }
     if (!orderRecord) {
@@ -137,7 +137,23 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // 5. Mark invoice paid / partially paid on server
+    // 5. Atomically claim order settlement (prevents race condition between callback & webhook)
+    const claimed = await markOrderVerified(orderId, paymentId)
+    if (!claimed) {
+      return NextResponse.json({
+        success: true,
+        verified: true,
+        alreadyVerified: true,
+        paymentId,
+        orderId,
+        invoiceId: orderRecord.invoiceId,
+        amountMinor: orderRecord.expectedAmountMinor,
+        planId: orderRecord.planId,
+        planTitle: orderRecord.planTitle,
+      })
+    }
+
+    // 6. Mark invoice paid / partially paid in memory store
     const invoices = getStoredInvoices()
     const invoice = invoices.find((i) => i.id === orderRecord.invoiceId)
     if (invoice) {
@@ -158,9 +174,7 @@ export async function POST(req: NextRequest) {
       saveInvoices(invoices)
     }
 
-    // 6. Record verification in order store and Supabase database
-    markOrderVerified(orderId, paymentId)
-
+    // 7. Persist payment & plan activation in PostgreSQL (throws -> HTTP 500 on real DB error)
     await recordPaymentInDb({
       invoiceId: orderRecord.invoiceId,
       memberId: orderRecord.memberId,

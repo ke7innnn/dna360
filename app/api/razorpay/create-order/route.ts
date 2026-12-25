@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createRazorpayOrder } from '@/lib/razorpay'
 import { getServerSession } from '@/lib/server-auth'
+import { hasCapability } from '@/config/permissions'
 import { getInvoiceById, getStoredInvoices, saveInvoices, issueInvoice, buildLineItem, getStoredPlans } from '@/lib/billing'
 import { saveOrderMapping } from '@/lib/razorpay-orders'
 import { prisma } from '@/lib/prisma'
@@ -53,8 +54,13 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // If invoice was created in client storage, hydrate into server memory & DB
-      if (!targetInvoice && invoiceData && invoiceData.id === cleanInvId) {
+      // If invoice was created in client storage by authorized billing staff, hydrate into server memory
+      const roleSlugCheck = session.user.role?.slug?.toLowerCase() || ''
+      const isMemberCaller = session.user.type === 'MEMBER' || roleSlugCheck === 'member'
+      const canHydrateInvoice =
+        !isMemberCaller && hasCapability(session.user.role?.slug || '', 'billing.create')
+
+      if (!targetInvoice && invoiceData && invoiceData.id === cleanInvId && canHydrateInvoice) {
         const taxable = Number(invoiceData.taxableMinor || 0)
         const cgst = Number(invoiceData.cgstMinor || 0)
         const sgst = Number(invoiceData.sgstMinor || 0)
@@ -127,6 +133,13 @@ export async function POST(req: NextRequest) {
     }
     // 4. Scenario C: Admin Live Gateway Test (₹1.00 verification)
     else if (isTest === true || (body.receipt && typeof body.receipt === 'string' && body.receipt.startsWith('rcpt_live_test_'))) {
+      if (!hasCapability(session.user.role?.slug || '', 'settings.manage')) {
+        return NextResponse.json(
+          { error: 'Forbidden: Only administrators with settings access can run gateway tests.' },
+          { status: 403 }
+        )
+      }
+
       const testAmountMinor = 100 // Exactly ₹1.00
       const testReceipt = body.receipt || `rcpt_live_test_${Date.now()}`
 
@@ -139,7 +152,7 @@ export async function POST(req: NextRequest) {
         },
       })
 
-      saveOrderMapping(order.orderId, {
+      await saveOrderMapping(order.orderId, {
         orderId: order.orderId,
         invoiceId: 'inv_test_gateway',
         expectedAmountMinor: testAmountMinor,

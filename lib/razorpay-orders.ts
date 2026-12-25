@@ -84,28 +84,38 @@ export async function getOrderMappingAsync(orderId: string): Promise<RazorpayOrd
   return null
 }
 
-export function markOrderVerified(orderId: string, paymentId: string): Promise<void> | void {
+export async function markOrderVerified(orderId: string, paymentId: string): Promise<boolean> {
   const mapping = orderMappings.get(orderId)
   const now = new Date()
+  if (mapping?.verifiedAt) {
+    return false
+  }
   if (mapping) {
     mapping.verifiedAt = now.toISOString()
     mapping.paymentId = paymentId
   }
 
   if (process.env.NODE_ENV === 'test') {
-    return
+    return true
   }
 
-  return prisma.razorpayOrderRecord.update({
-    where: { orderId },
-    data: {
-      status: 'paid',
-      paymentId,
-      verifiedAt: now,
-    },
-  }).then(() => undefined).catch(err => {
+  try {
+    const updated = await prisma.razorpayOrderRecord.updateMany({
+      where: {
+        orderId,
+        status: { not: 'paid' },
+      },
+      data: {
+        status: 'paid',
+        paymentId,
+        verifiedAt: now,
+      },
+    })
+    return updated.count > 0
+  } catch (err) {
     console.error('Failed to update RazorpayOrderRecord in Supabase:', err)
-  })
+    throw err
+  }
 }
 
 export function clearOrderMappings(): void {

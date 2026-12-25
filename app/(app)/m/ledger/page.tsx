@@ -90,7 +90,7 @@ export default function MemberPTLedgerPage() {
     const contact = customTrainerName
       ? getTrainerContactForMember(customTrainerName, profile?.memberId) || trainerContact
       : trainerContact
-    const rawPhone = contact?.phone || '+919820036000'
+    const rawPhone = contact?.phone || '+918422824228'
     const digits = rawPhone.replace(/\D/g, '')
     const msg = encodeURIComponent(
       `Hi Coach ${contact?.name || trainerName}, this is ${profile?.memberName || user?.name || 'Member'} (${profile?.memberCode || ''}) from DNA 360.`

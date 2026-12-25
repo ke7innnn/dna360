@@ -143,7 +143,7 @@ export default function DeleteAccountPage() {
                 Submit Account Deletion Request
               </h3>
               <p className="text-xs text-[#888] mt-1">
-                Enter your registered email address or mobile number. All device sessions will be revoked immediately and your profile anonymized within 24 hours.
+                Enter your registered email address or mobile number. Web requests are verified for ownership and completed within 24 hours; signed-in in-app deletion is immediate.
               </p>
             </div>
 

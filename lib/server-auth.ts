@@ -141,7 +141,7 @@ export function validatePasswordComplexity(password: string): { valid: boolean; 
  * Stores only sha256(rawToken) in auth_sessions.token_hash
  */
 export async function createSession(user: AuthUser, tenantId: string = 'tenant_powai'): Promise<string> {
-  const sessionId = `sess_${Date.now()}_${crypto.randomBytes(8).toString('hex')}`
+  const sessionId = crypto.randomUUID()
   const now = Date.now()
   const expiresAt = now + SESSION_TTL_MS
 
@@ -225,9 +225,11 @@ export const createServerSession = createSession
 export function destroyServerSession(rawTokenOrHash: string) {
   if (!rawTokenOrHash) return
   let tokenHash = rawTokenOrHash
+  let revokedSessionId: string | null = null
   if (rawTokenOrHash.includes('.')) {
     const verified = verifyToken(rawTokenOrHash)
     if (verified?.sessionId) {
+      revokedSessionId = verified.sessionId
       revokeSessionInMemory(verified.sessionId)
     }
   }
@@ -240,13 +242,23 @@ export function destroyServerSession(rawTokenOrHash: string) {
   try {
     const supabaseAdmin = getSupabaseAdmin()
     if (supabaseAdmin) {
+      const revokedAt = new Date().toISOString()
       supabaseAdmin
         .from('auth_sessions')
-        .update({ revoked_at: new Date().toISOString() })
+        .update({ revoked_at: revokedAt })
         .eq('token_hash', tokenHash)
         .then(({ error }: any) => {
           if (error) {}
         })
+      if (revokedSessionId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(revokedSessionId)) {
+        supabaseAdmin
+          .from('auth_sessions')
+          .update({ revoked_at: revokedAt })
+          .eq('id', revokedSessionId)
+          .then(({ error }: any) => {
+            if (error) {}
+          })
+      }
     }
   } catch {
     // Ignore if db unavailable
@@ -336,6 +348,27 @@ export async function getServerSession(req: NextRequest): Promise<{ session: Ser
     const mem = getSessionFromMemoryByHash(tokenHash) || getSessionFromMemoryByHash(payload.sessionId)
     if (mem?.revoked_at) {
       return { session: null, error: 'Session has been revoked' }
+    }
+
+    // Cross-instance revocation check in Supabase auth_sessions (when not in test mode)
+    if (process.env.NODE_ENV !== 'test' && !mem) {
+      try {
+        const supabaseAdmin = getSupabaseAdmin()
+        if (supabaseAdmin) {
+          const { data: dbSess } = await supabaseAdmin
+            .from('auth_sessions')
+            .select('revoked_at')
+            .eq('token_hash', tokenHash)
+            .maybeSingle()
+          if (dbSess?.revoked_at) {
+            revokeSessionInMemory(tokenHash)
+            revokeSessionInMemory(payload.sessionId)
+            return { session: null, error: 'Session has been revoked' }
+          }
+        }
+      } catch {
+        // fail open on transient network issue when HMAC signature is already valid
+      }
     }
 
     let user = findUserById(payload.userId, payload.email)

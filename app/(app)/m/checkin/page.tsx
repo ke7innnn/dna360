@@ -16,13 +16,15 @@ export default function MemberCheckinPage() {
   const memberCode = profile?.memberCode || (user as any)?.member_code || ''
   const planName = profile?.planName || 'No Active Plan'
   const memberStatus = profile?.status || 'active'
+  const todayIso = new Date().toISOString().slice(0, 10)
   const isExpiredOrBlocked = Boolean(
     profile &&
       (profile.blacklisted ||
         memberStatus === 'inactive' ||
         memberStatus === 'blacklisted' ||
         memberStatus === 'frozen' ||
-        (profile.activePlans.length === 0 && !profile.expiryDate))
+        (profile.activePlans.length === 0 && !profile.expiryDate) ||
+        (profile.expiryDate && profile.expiryDate < todayIso && memberStatus !== 'grace_period'))
   )
 
   const [secondsRemaining, setSecondsRemaining] = useState(30)
@@ -59,7 +61,7 @@ export default function MemberCheckinPage() {
       })
       const esslData = await esslRes.json().catch(() => ({}))
 
-      if (esslRes.ok && esslData.success) {
+      if (esslRes.ok && esslData.success && esslData.doorOnline === true) {
         await fetch('/api/member/profile', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
@@ -74,6 +76,11 @@ export default function MemberCheckinPage() {
         setSecondsRemaining(30)
         refresh()
         setTimeout(() => setDoorUnlockStatus('idle'), 5000)
+      } else if (esslRes.ok && esslData.success && esslData.doorOnline === false) {
+        setDoorUnlockStatus('idle')
+        toast.info('Turnstile Offline — Show QR Pass at Front Desk', {
+          description: 'Your membership is active, but the door terminal is not currently online. Show your QR code at reception.',
+        })
       } else {
         setDoorUnlockStatus('denied')
         toast.error('Access Denied at Turnstile', {
