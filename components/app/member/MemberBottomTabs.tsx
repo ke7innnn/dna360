@@ -79,7 +79,7 @@ export default function MemberBottomTabs({
     {
       id: 'start-session',
       label: 'Start Workout',
-      desc: 'Launch push routine',
+      desc: 'Log your training session',
       icon: <Play className="w-4 h-4 fill-white text-white ml-0.5" />,
       color: 'from-[#FF5376] to-[#E11D48] shadow-[0_0_12px_rgba(225,29,72,0.4)]',
       action: () => {

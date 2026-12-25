@@ -3,8 +3,8 @@ import {
   recordAdmsHeartbeatPersistent,
   queueAdmsCommandPersistent,
 } from '@/lib/essl-adms-store'
+import { validateAdmsRequest } from '@/lib/essl-adms-auth'
 import { POST as handleEsslWebhook } from '@/app/api/webhooks/essl/route'
-import { prisma } from '@/lib/prisma'
 import { DEFAULT_ESSL_CONFIG } from '@/lib/essl'
 
 export const dynamic = 'force-dynamic'
@@ -16,10 +16,10 @@ export const dynamic = 'force-dynamic'
  * with ZERO Windows PC, ZERO SQL Server, and ZERO IIS setup required.
  */
 export async function GET(req: NextRequest) {
-  const { searchParams } = new URL(req.url)
-  const sn = searchParams.get('SN') || searchParams.get('sn') || 'SDE7261100390'
-  const ip = req.headers.get('x-forwarded-for') || undefined
+  const auth = await validateAdmsRequest(req)
+  if (!auth.ok) return auth.response
 
+  const { sn, ip } = auth
   const { isFirstConnect } = await recordAdmsHeartbeatPersistent(sn, ip, 'GET /iclock/cdata')
   console.log(`[eSSL ADMS] Handshake from SN=${sn} IP=${ip || 'direct'} firstConnect=${isFirstConnect}`)
 
@@ -55,46 +55,12 @@ export async function GET(req: NextRequest) {
  * Format: <PIN>\t<YYYY-MM-DD HH:MM:SS>\t<Status>\t<VerifyMode>\t<WorkCode>
  */
 export async function POST(req: NextRequest) {
+  const auth = await validateAdmsRequest(req)
+  if (!auth.ok) return auth.response
+
   const { searchParams } = new URL(req.url)
-  const rawSn = (searchParams.get('SN') || searchParams.get('sn') || '').trim().toUpperCase()
   const table = (searchParams.get('table') || 'ATTLOG').toUpperCase()
-  const ip = req.headers.get('x-forwarded-for')?.split(',')[0].trim() || req.headers.get('x-real-ip') || undefined
-
-  // Optional IP allowlist for physical gym static IP
-  const allowedIpsRaw = process.env.ESSL_ADMS_ALLOWED_IPS?.trim()
-  if (allowedIpsRaw) {
-    const allowedSet = new Set(allowedIpsRaw.split(',').map((s) => s.trim()).filter(Boolean))
-    if (!ip || !allowedSet.has(ip)) {
-      return new NextResponse('FORBIDDEN\n', {
-        status: 403,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-      })
-    }
-  }
-
-  // Load configured device serial numbers & secret from DB (fail-closed against unknown SN spoofing)
-  let dbWebhookSecret = ''
-  let primarySn = (DEFAULT_ESSL_CONFIG.deviceCode || 'SDE7261100390').trim().toUpperCase()
-  let secondarySn = (DEFAULT_ESSL_CONFIG.secondaryDeviceCode || '').trim().toUpperCase()
-  try {
-    const row = await prisma.coachNote.findUnique({ where: { id: 'cfg_essl_config' } })
-    if (row?.body) {
-      const parsed = JSON.parse(row.body)
-      dbWebhookSecret = String(parsed?.webhookSecret || '')
-      if (parsed?.deviceCode) primarySn = String(parsed.deviceCode).trim().toUpperCase()
-      if (parsed?.secondaryDeviceCode) secondarySn = String(parsed.secondaryDeviceCode).trim().toUpperCase()
-    }
-  } catch {
-    // ignore DB lookup fallback
-  }
-
-  if (!rawSn || (rawSn !== primarySn && (!secondarySn || rawSn !== secondarySn))) {
-    return new NextResponse('FORBIDDEN\n', {
-      status: 403,
-      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-    })
-  }
-  const sn = rawSn
+  const { sn, ip, dbWebhookSecret } = auth
 
   await recordAdmsHeartbeatPersistent(sn, ip, `POST /iclock/cdata (${table})`)
 

@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import { Montserrat, Open_Sans, Syne, Outfit } from 'next/font/google'
+import WebViewBackBar from '@/components/website/WebViewBackBar'
 
 const montserrat = Montserrat({
   subsets: ['latin'],
@@ -48,6 +49,7 @@ export default function WebsiteLayout({
 }) {
   return (
     <div className={`${montserrat.variable} ${openSans.variable} ${syne.variable} ${outfit.variable} bg-[#0a0a0a] text-white min-h-screen`}>
+      <WebViewBackBar />
       {children}
     </div>
   )

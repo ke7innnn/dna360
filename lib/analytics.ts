@@ -108,24 +108,34 @@ export function getBranchPerformance(): BranchPerformance[] {
   ]
 }
 
-/** Revenue mix computed from real invoice line items + POS retail sales issued this month. */
+/** Revenue mix computed from real invoice line items + un-invoiced POS retail sales issued this month. */
 export function getRevenueMix(): RevenueStreamMix {
   const monthPrefix = new Date().toISOString().slice(0, 7)
   let membership = 0
   let pt = 0
   let lockers = 0
-  for (const inv of getStoredInvoices()) {
+  let retail = 0
+  const invoices = getStoredInvoices()
+  const invoiceNumbers = new Set<string>()
+  for (const inv of invoices) {
     if (inv.status === 'void' || !String(inv.issueDate).startsWith(monthPrefix)) continue
+    if (inv.invoiceNumber) invoiceNumbers.add(inv.invoiceNumber)
+    const isPosInvoice = String(inv.invoiceNumber || '').startsWith('DNA/POS/')
     for (const item of inv.items || []) {
       const d = (item.description || '').toLowerCase()
       const amt = item.totalMinor || 0
-      if (d.includes('personal training') || /\bpt\b/.test(d)) pt += amt
+      if (isPosInvoice || item.sacCode === '21069099') retail += amt
+      else if (d.includes('personal training') || /\bpt\b/.test(d)) pt += amt
       else if (d.includes('locker')) lockers += amt
       else membership += amt
     }
   }
-  const retail = getStoredPosSales()
-    .filter((s) => String(s.timestamp).startsWith(monthPrefix))
+  retail += getStoredPosSales()
+    .filter(
+      (s) =>
+        String(s.timestamp).startsWith(monthPrefix) &&
+        (!s.receiptNumber || !invoiceNumbers.has(s.receiptNumber))
+    )
     .reduce((acc, s) => acc + (s.totalMinor || 0), 0)
   const total = membership + pt + lockers + retail
   const pct = (v: number) => (total > 0 ? Math.round((v / total) * 100) : 0)

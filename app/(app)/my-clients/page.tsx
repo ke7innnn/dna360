@@ -536,7 +536,8 @@ export default function TrainerClientsPage() {
                           className="w-full h-8 px-2.5 text-xs rounded-lg bg-[var(--surface-2)] border border-[var(--line)] text-white"
                         >
                           <option value="FLEXIBLE">Flexible Adaptation</option>
-                          <option value="STRICT">Strict Trainer Lock</option>
+                          <option value="SWAP_ONLY">Swap Similar Only</option>
+                          <option value="LOCKED">Strict Trainer Lock</option>
                         </select>
                         <Button
                           variant="primary"

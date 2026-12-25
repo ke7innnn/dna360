@@ -34,9 +34,27 @@ export default function TrainerCommissionPage() {
   }, [isManager, user?.id, selectedTrainerId])
 
   const effectiveTrainerId = isManager ? selectedTrainerId : (user?.id || selectedTrainerId)
-  const cfg = getPendingConfig()
-  const perSessionMinor = cfg.pt_commission_basis
-    ? Math.round((169900 * cfg.pt_commission_pct) / 100)
+  const localCfg = getPendingConfig()
+  const [commissionBasis, setCommissionBasis] = useState<string | null>(localCfg.pt_commission_basis || null)
+  const [commissionPct, setCommissionPct] = useState<number>(localCfg.pt_commission_pct ?? 40)
+
+  useEffect(() => {
+    fetch('/api/settings')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const remoteCfg = data?.configs?.pending_config
+        if (remoteCfg) {
+          setCommissionBasis(remoteCfg.pt_commission_basis || null)
+          if (typeof remoteCfg.pt_commission_pct === 'number') {
+            setCommissionPct(remoteCfg.pt_commission_pct)
+          }
+        }
+      })
+      .catch(() => {})
+  }, [])
+
+  const perSessionMinor = commissionBasis
+    ? Math.round((169900 * commissionPct) / 100)
     : 0
 
   const refreshCommissions = React.useCallback(async () => {
@@ -54,8 +72,8 @@ export default function TrainerCommissionPage() {
           date: l.date,
           sessionValueMinor: 169900,
           amountMinor: perSessionMinor,
-          basisUsed: cfg.pt_commission_basis || 'not_configured',
-          payoutStatus: cfg.pt_commission_basis ? 'accrued' : 'blocked_pending_config',
+          basisUsed: commissionBasis || 'not_configured',
+          payoutStatus: commissionBasis ? 'accrued' : 'blocked_pending_config',
         }))
         setCommissions(mapped)
         return
@@ -64,7 +82,7 @@ export default function TrainerCommissionPage() {
       // ignore fallback
     }
     setCommissions(localRows)
-  }, [effectiveTrainerId, perSessionMinor, cfg.pt_commission_basis])
+  }, [effectiveTrainerId, perSessionMinor, commissionBasis])
 
   useEffect(() => {
     refreshCommissions()
@@ -124,7 +142,7 @@ export default function TrainerCommissionPage() {
       width: '120px',
       cell: (val) => (
         <StatusPill status={val === 'paid' ? 'success' : 'warning'}>
-          {val === 'paid' ? 'Paid Out' : 'Accrued MTD'}
+          {val === 'paid' ? 'Paid Out' : val === 'blocked_pending_config' ? 'Pending Config' : 'Accrued MTD'}
         </StatusPill>
       ),
     },
@@ -193,6 +211,25 @@ export default function TrainerCommissionPage() {
           </Button>
         </div>
       </div>
+
+      {!commissionBasis && (
+        <div className="p-4 rounded-xl border border-[rgba(245,158,11,0.35)] bg-[rgba(245,158,11,0.08)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="text-[#FDE68A]">
+            <p className="font-semibold">PT Commission Basis Not Configured</p>
+            <p className="text-[var(--app-text-secondary)] mt-0.5">
+              Commission accruals are paused at ₹0 until the club owner sets the PT commission basis and trigger in Club Settings.
+            </p>
+          </div>
+          {isManager && (
+            <Link
+              href="/settings"
+              className="px-3 py-1.5 rounded-lg bg-[var(--app-warning)]/20 border border-[var(--app-warning)]/40 text-[#FDE68A] font-semibold whitespace-nowrap hover:bg-[var(--app-warning)]/30 transition-colors"
+            >
+              Configure in Settings →
+            </Link>
+          )}
+        </div>
+      )}
 
       {/* KPI Stats */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

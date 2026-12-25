@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
 import {
   TrendingUp, Download, Receipt, Users, Lock,
   Calendar, ShieldCheck, DollarSign, FileText,
@@ -17,6 +17,7 @@ import Breadcrumbs from '@/components/app/ui/Breadcrumbs'
 import TargetAchievementChart from '@/components/app/analytics/TargetAchievementChart'
 import ReportsCenter from '@/components/app/reports/ReportsCenter'
 import { useAuth } from '@/context/AuthContext'
+import { useRealtimeSync } from '@/hooks/useRealtimeSync'
 import {
   getRevenueMix,
   getCohortData,
@@ -28,33 +29,95 @@ import { toast } from '@/components/app/ui/toast'
 
 export default function AnalyticsPage() {
   const { user, can, canRevenue } = useAuth()
-  const metrics = getSystemMetrics()
+  const baseMetrics = getSystemMetrics()
+  const [liveRevenue, setLiveRevenue] = useState<{
+    collectionsMinor: number
+    recognisedRevenueMinor: number
+    deferredRevenueMinor: number
+    gst: { totalGstMinor: number; cgstMinor: number; sgstMinor: number; taxableMinor: number }
+    invoiceCount: number
+  } | null>(null)
+
+  const syncRevenue = useCallback(async () => {
+    if (!canRevenue) return
+    try {
+      const res = await fetch('/api/revenue', { cache: 'no-store' })
+      if (res.ok) {
+        const data = await res.json()
+        if (typeof data?.collectionsMinor === 'number') {
+          setLiveRevenue(data)
+        }
+      }
+    } catch {
+      // fallback cleanly to computed metrics when offline
+    }
+  }, [canRevenue])
+
+  useEffect(() => {
+    syncRevenue()
+  }, [syncRevenue])
+
+  useRealtimeSync({
+    tables: ['Invoice', 'Payment', 'Member'],
+    onSync: syncRevenue,
+    localEvents: ['dna360_invoices_updated'],
+    channelKey: 'analytics_revenue',
+    enabled: canRevenue,
+  })
+
+  const metrics = liveRevenue
+    ? {
+        ...baseMetrics,
+        collectionsMtdMinor: liveRevenue.collectionsMinor,
+        recognisedRevenueMtdMinor: liveRevenue.recognisedRevenueMinor,
+        deferredRevenueBalanceMinor: liveRevenue.deferredRevenueMinor,
+        gstLiabilityMinor: liveRevenue.gst.totalGstMinor,
+        cgstMinor: liveRevenue.gst.cgstMinor,
+        sgstMinor: liveRevenue.gst.sgstMinor,
+        taxableRevenueMinor: liveRevenue.gst.taxableMinor,
+      }
+    : baseMetrics
   const revenueMix = getRevenueMix()
   const cohorts = getCohortData()
-  const gst = getGstTaxReport()
+  const baseGst = getGstTaxReport()
+  const gst = liveRevenue
+    ? {
+        ...baseGst,
+        taxableValueMinor: liveRevenue.gst.taxableMinor,
+        cgstMinor: liveRevenue.gst.cgstMinor,
+        sgstMinor: liveRevenue.gst.sgstMinor,
+        totalTaxMinor: liveRevenue.gst.totalGstMinor,
+        invoiceCount: liveRevenue.invoiceCount,
+      }
+    : baseGst
 
-  const handleExportGstr1 = () => {
-    if (!can('billing.export') && user?.role.slug.toUpperCase() !== 'OWNER') {
+  const handleExportGstr1 = async () => {
+    if (!can('billing.export') && user?.role.slug.toUpperCase() !== 'OWNER' && user?.role.slug.toUpperCase() !== 'OWNER_ADMIN') {
       toast.error('Exporting financial tax data is restricted to Club Owner.')
       return
     }
 
-    const csvContent =
-      'data:text/csv;charset=utf-8,' +
-      ['SAC Code,Description,Taxable Value (INR),CGST (2.5%),SGST (2.5%),Total 5% GST (INR),Invoice Count']
-        .concat(
-          `"${gst.sacCode}","Gymnasium & Fitness Centre Services","${(gst.taxableValueMinor / 100).toFixed(2)}","${(gst.cgstMinor / 100).toFixed(2)}","${(gst.sgstMinor / 100).toFixed(2)}","${(gst.totalTaxMinor / 100).toFixed(2)}","${gst.invoiceCount}"`
-        )
-
-    const encodedUri = encodeURI(csvContent)
-    const link = document.createElement('a')
-    link.setAttribute('href', encodedUri)
-    const periodSlug = new Date().toISOString().slice(0, 7)
-    link.setAttribute('download', `dna360_gstr1_returns_${periodSlug}.csv`)
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    toast.success('GSTR-1 Official Tax Return CSV exported successfully')
+    try {
+      const res = await fetch('/api/billing/export-gstr1')
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        toast.error(err.error || `Export failed (${res.status})`)
+        return
+      }
+      const csvBlob = await res.blob()
+      const url = URL.createObjectURL(csvBlob)
+      const link = document.createElement('a')
+      const periodSlug = new Date().toISOString().slice(0, 7)
+      link.setAttribute('href', url)
+      link.setAttribute('download', `dna360_gstr1_returns_${periodSlug}.csv`)
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      URL.revokeObjectURL(url)
+      toast.success('GSTR-1 Official Tax Return CSV exported successfully')
+    } catch {
+      toast.error('Network error exporting GSTR-1 CSV')
+    }
   }
 
   const cohortRetentions = cohorts

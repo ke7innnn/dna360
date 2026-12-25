@@ -15,6 +15,8 @@ import {
   Building2,
   Sparkles,
   CheckCircle2,
+  PauseCircle,
+  KeyRound,
 } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import { getInitials } from '@/lib/utils'
@@ -142,7 +144,7 @@ export default function MemberProfileModal({
         </div>
 
         {/* Upgrade / Buy PT Action Banner */}
-        <div className="mt-3">
+        <div className="mt-3 space-y-2">
           <button
             type="button"
             onClick={() => {
@@ -156,6 +158,29 @@ export default function MemberProfileModal({
             <Sparkles className="w-4 h-4 text-[#FDE047]" />
             <span>Upgrade Membership / Buy PT Packs</span>
           </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onClose()
+                if (typeof window !== 'undefined') {
+                  window.dispatchEvent(new CustomEvent('dna:open-freeze'))
+                }
+              }}
+              className="py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] font-semibold text-[#CBD5E1] hover:text-white flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+            >
+              <PauseCircle className="w-3.5 h-3.5 text-[#FBBF24]" />
+              <span>Freeze Plan</span>
+            </button>
+            <Link
+              href="/change-password"
+              onClick={onClose}
+              className="py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] font-semibold text-[#CBD5E1] hover:text-white flex items-center justify-center gap-1.5 transition-all"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-[#38BDF8]" />
+              <span>Change Password</span>
+            </Link>
+          </div>
         </div>
 
         {/* Club Details */}

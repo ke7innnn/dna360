@@ -40,14 +40,21 @@ export interface SystemMetrics {
   churnRatePct: number               // 2.8%
 }
 
-/** Real month-to-date collections: paid invoice amounts + POS retail sales issued this calendar month. */
+/** Real month-to-date collections: paid invoice amounts + un-invoiced POS retail sales issued this calendar month. */
 export function computeCollectionsMtdMinor(): number {
   const monthPrefix = new Date().toISOString().slice(0, 7)
-  const invoicePaid = getStoredInvoices()
-    .filter((inv) => inv.status !== 'void' && String(inv.issueDate).startsWith(monthPrefix))
-    .reduce((acc, inv) => acc + (inv.paidAmountMinor || 0), 0)
+  const invoices = getStoredInvoices().filter(
+    (inv) => inv.status !== 'void' && String(inv.issueDate).startsWith(monthPrefix)
+  )
+  const invoiceNumbers = new Set(invoices.map((inv) => inv.invoiceNumber))
+  const invoicePaid = invoices.reduce((acc, inv) => acc + (inv.paidAmountMinor || 0), 0)
+  // Avoid double-counting POS sales that already issued a matching tax invoice
   const posPaid = getStoredPosSales()
-    .filter((sale) => String(sale.timestamp).startsWith(monthPrefix))
+    .filter(
+      (sale) =>
+        String(sale.timestamp).startsWith(monthPrefix) &&
+        (!sale.receiptNumber || !invoiceNumbers.has(sale.receiptNumber))
+    )
     .reduce((acc, sale) => acc + (sale.totalMinor || 0), 0)
   return invoicePaid + posPaid
 }

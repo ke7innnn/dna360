@@ -33,7 +33,7 @@ import { toast } from '@/components/app/ui/toast'
 
 export default function FloorOverviewPage() {
   const router = useRouter()
-  const { user, canRevenue } = useAuth()
+  const { user, can, canRevenue } = useAuth()
   const [metrics, setMetrics] = useState(getSystemMetrics())
   const [livePtDoneToday, setLivePtDoneToday] = useState(0)
   const [liveClassFillRate, setLiveClassFillRate] = useState(0)
@@ -46,13 +46,21 @@ export default function FloorOverviewPage() {
     setRefreshTick((t) => t + 1)
     syncAccessLogsFromRemote().catch(() => {})
 
-    fetch('/api/members?includeInvoices=true&limit=300')
+    fetch('/api/members?limit=700')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (Array.isArray(data?.members)) setRemoteMembers(data.members)
-        if (Array.isArray(data?.invoices)) setRemoteInvoices(data.invoices)
       })
       .catch(() => {})
+
+    if (can('billing.view') || canRevenue) {
+      fetch('/api/members?includeInvoices=true')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (Array.isArray(data?.invoices)) setRemoteInvoices(data.invoices)
+        })
+        .catch(() => {})
+    }
 
     fetch('/api/classes')
       .then((res) => (res.ok ? res.json() : null))
@@ -760,7 +768,7 @@ export default function FloorOverviewPage() {
       />
 
       {/* ─── Target & Achievement: 12-Month Bar Graph & Current Month Pacing ─── */}
-      <TargetAchievementChart className="mt-5" />
+      {canRevenue && <TargetAchievementChart className="mt-5" />}
 
       {/* ─── Membership Status Report Graph ─── */}
       <MembershipStatusReportGraph className="mt-5" />

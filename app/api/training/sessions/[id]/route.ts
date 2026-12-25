@@ -178,7 +178,6 @@ export async function PUT(
             where: { id: session.memberId },
             data: {
               ...(incStreak ? { attendanceStreak: { increment: 1 } } : {}),
-              totalCheckIns: { increment: 1 },
               lastVisitAt: new Date(),
             },
           })
@@ -195,3 +194,43 @@ export async function PUT(
 }
 
 export const PATCH = PUT
+
+export async function DELETE(
+  req: NextRequest,
+  { params }: { params: { id: string } }
+) {
+  try {
+    const auth = await validateTrainingSession(req)
+    if (!auth.ok) return auth.response!
+
+    const memSession = getSessionById(params.id)
+    const dbSession = !memSession
+      ? await prisma.workoutSession.findUnique({ where: { id: params.id }, select: { memberId: true } }).catch(() => null)
+      : null
+    const memberId = memSession?.memberId || dbSession?.memberId
+
+    if (memberId) {
+      const access = canAccessMemberTraining(auth.user!, memberId)
+      if (!access.allowed) {
+        return NextResponse.json({ error: access.reason || 'Forbidden' }, { status: 403 })
+      }
+    }
+
+    if (memSession) {
+      memSession.status = 'SKIPPED'
+    }
+
+    if (process.env.NODE_ENV !== 'test') {
+      await prisma.workoutSession
+        .updateMany({
+          where: { id: params.id },
+          data: { status: 'SKIPPED' },
+        })
+        .catch(() => null)
+    }
+
+    return NextResponse.json({ success: true, id: params.id, status: 'SKIPPED' })
+  } catch (err: any) {
+    return NextResponse.json({ error: err.message || 'Failed to discard session' }, { status: 500 })
+  }
+}

@@ -292,19 +292,29 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // 1b. Server-side membership validity (expiry + 7-day grace). Enforced whenever the
-    // member has membership records in the database.
+    // 1b. Server-side membership validity (expiry + 7-day grace). Also reject 0-active-membership members
+    // whose memberships are all expired/void or whose member status is not active.
     const dbMemberships = await prisma.membership.findMany({
       where: { memberId: member.id, status: 'active' },
     })
-    if (dbMemberships.length > 0 && !isAdminOverride) {
+    if (!isAdminOverride) {
       const graceCutoff = localDateOffset(-7)
-      const hasValid = dbMemberships.some((m) => !m.expiryDate || m.expiryDate >= graceCutoff)
-      if (!hasValid) {
-        return NextResponse.json(
-          { error: 'Your membership has expired. Please renew at the front desk to book classes.' },
-          { status: 403 }
-        )
+      if (dbMemberships.length > 0) {
+        const hasValid = dbMemberships.some((m) => !m.expiryDate || m.expiryDate >= graceCutoff)
+        if (!hasValid) {
+          return NextResponse.json(
+            { error: 'Your membership has expired. Please renew at the front desk to book classes.' },
+            { status: 403 }
+          )
+        }
+      } else {
+        const totalMsCount = await prisma.membership.count({ where: { memberId: member.id } })
+        if (totalMsCount > 0 || member.status !== 'active') {
+          return NextResponse.json(
+            { error: 'Your membership has expired or is inactive. Please renew to book classes.' },
+            { status: 403 }
+          )
+        }
       }
     }
 
@@ -327,6 +337,29 @@ export async function POST(req: NextRequest) {
 
     if (session.status === 'cancelled') {
       return NextResponse.json({ error: 'This class has been cancelled.' }, { status: 400 })
+    }
+
+    // Check if member holds Reformer Pilates entitlement before booking
+    const canUseAdjustmentCredit = Boolean(useAdjustmentCredit && member.adjustmentCreditsRemaining > 0)
+    const eligiblePilatesMs =
+      session.category === 'reformer_pilates'
+        ? dbMemberships.find(
+            (m) =>
+              (m.category === 'reformer_pilates' || /pilates/i.test(m.productName || '')) &&
+              m.sessionsRemaining !== null &&
+              m.sessionsRemaining > 0
+          )
+        : undefined
+    if (
+      session.category === 'reformer_pilates' &&
+      !isAdminOverride &&
+      !canUseAdjustmentCredit &&
+      !eligiblePilatesMs
+    ) {
+      return NextResponse.json(
+        { error: 'An active Reformer Pilates pack with remaining credits is required to book this class.' },
+        { status: 403 }
+      )
     }
 
     // Check if session is in past (unless admin override)
@@ -362,33 +395,40 @@ export async function POST(req: NextRequest) {
 
       const bookingId = body.bookingId || `bkg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
 
-      if (useAdjustmentCredit && member.adjustmentCreditsRemaining > 0) {
-        await tx.member.update({
-          where: { id: member.id },
-          data: {
-            adjustmentCreditsRemaining: { decrement: 1 },
-          },
-        })
-      } else if (currentSession.category === 'reformer_pilates') {
-        const pilatesMs = dbMemberships.find(
-          (m) =>
-            (m.category === 'reformer_pilates' || /pilates/i.test(m.productName || '')) &&
-            m.sessionsRemaining !== null &&
-            m.sessionsRemaining > 0
-        )
-        if (pilatesMs) {
-          await tx.membership.updateMany({
-            where: { id: pilatesMs.id, sessionsRemaining: { gt: 0 } },
+      // Attempt atomic seat claim FIRST so concurrent last-seat bookings cannot overbook
+      const claimed = await tx.classSession.updateMany({
+        where: {
+          id: currentSession.id,
+          bookedCount: { lt: currentSession.capacity },
+        },
+        data: {
+          bookedCount: { increment: 1 },
+        },
+      })
+
+      if (claimed.count === 1) {
+        // Deduct credit ONLY for confirmed seats (never while waitlisted)
+        if (canUseAdjustmentCredit) {
+          const creditDec = await tx.member.updateMany({
+            where: { id: member.id, adjustmentCreditsRemaining: { gt: 0 } },
+            data: { adjustmentCreditsRemaining: { decrement: 1 } },
+          })
+          if (creditDec.count === 0) {
+            throw new Error('Adjustment credit is no longer available.')
+          }
+        } else if (currentSession.category === 'reformer_pilates' && eligiblePilatesMs) {
+          const pilatesDec = await tx.membership.updateMany({
+            where: { id: eligiblePilatesMs.id, sessionsRemaining: { gt: 0 } },
             data: {
               sessionsRemaining: { decrement: 1 },
               sessionsConsumed: { increment: 1 },
             },
           })
+          if (pilatesDec.count === 0) {
+            throw new Error('No Reformer Pilates credits remaining.')
+          }
         }
-      }
 
-      if (currentSession.bookedCount < currentSession.capacity) {
-        // Direct confirmed booking
         const newBooking = await tx.classBooking.create({
           data: {
             id: bookingId,
@@ -401,14 +441,13 @@ export async function POST(req: NextRequest) {
           },
         })
 
-        const updatedCount = currentSession.bookedCount + 1
-        await tx.classSession.update({
-          where: { id: currentSession.id },
-          data: {
-            bookedCount: updatedCount,
-            status: updatedCount >= currentSession.capacity ? 'full' : currentSession.status,
-          },
-        })
+        const updatedSession = await tx.classSession.findUnique({ where: { id: currentSession.id } })
+        if (updatedSession && updatedSession.bookedCount >= updatedSession.capacity) {
+          await tx.classSession.update({
+            where: { id: currentSession.id },
+            data: { status: 'full' },
+          })
+        }
 
         return {
           status: 'confirmed' as const,
@@ -416,7 +455,7 @@ export async function POST(req: NextRequest) {
           message: 'Booking confirmed!',
         }
       } else if (currentSession.waitlistCount < currentSession.maxWaitlist) {
-        // Waitlist booking
+        // Waitlist booking — DO NOT deduct Pilates or adjustment credits while waitlisted
         const position = currentSession.waitlistCount + 1
         const newBooking = await tx.classBooking.create({
           data: {
@@ -434,7 +473,7 @@ export async function POST(req: NextRequest) {
         await tx.classSession.update({
           where: { id: currentSession.id },
           data: {
-            waitlistCount: position,
+            waitlistCount: { increment: 1 },
           },
         })
 
@@ -472,7 +511,7 @@ export async function PATCH(req: NextRequest) {
     const { action, sessionId, bookingId, memberId, status } = body
     const callerRole = String(session.user.role?.slug || '').toUpperCase()
     const isMemberCaller = session.user.type === 'MEMBER' || callerRole === 'MEMBER'
-    const allowedAttendanceRoles = ['OWNER', 'OWNER_ADMIN', 'HEAD_TRAINER', 'TRAINER', 'GENERAL_TRAINER', 'FRONT_DESK', 'SUPERVISOR', 'MANAGER']
+    const allowedAttendanceRoles = ['OWNER', 'OWNER_ADMIN', 'HEAD_TRAINER', 'TRAINER', 'GENERAL_TRAINER', 'MASSEUR', 'FRONT_DESK', 'SUPERVISOR', 'MANAGER']
 
     if (action === 'MARK_ATTENDANCE') {
       if (isMemberCaller || !allowedAttendanceRoles.includes(callerRole)) {
@@ -593,8 +632,8 @@ export async function DELETE(req: NextRequest) {
         },
       })
 
-      // Refund Reformer Pilates session credit on timely cancellation
-      if (session.category === 'reformer_pilates') {
+      // Refund Reformer Pilates session credit ONLY when cancelling a confirmed seat
+      if (wasConfirmed && session.category === 'reformer_pilates') {
         const pilatesMs = await tx.membership.findFirst({
           where: {
             memberId: booking.memberId,
@@ -632,6 +671,31 @@ export async function DELETE(req: NextRequest) {
         })
 
         if (nextInWaitlist) {
+          // Deduct Pilates credit from the promoted member when confirming their seat
+          if (session.category === 'reformer_pilates') {
+            const promotedPilatesMs = await tx.membership.findFirst({
+              where: {
+                memberId: nextInWaitlist.memberId,
+                status: 'active',
+                OR: [
+                  { category: 'reformer_pilates' },
+                  { productName: { contains: 'Pilates', mode: 'insensitive' } },
+                ],
+                sessionsRemaining: { gt: 0 },
+              },
+              orderBy: { expiryDate: 'desc' },
+            })
+            if (promotedPilatesMs) {
+              await tx.membership.updateMany({
+                where: { id: promotedPilatesMs.id, sessionsRemaining: { gt: 0 } },
+                data: {
+                  sessionsRemaining: { decrement: 1 },
+                  sessionsConsumed: { increment: 1 },
+                },
+              })
+            }
+          }
+
           // Promote waitlisted member to confirmed
           await tx.classBooking.update({
             where: { id: nextInWaitlist.id },

@@ -1,11 +1,33 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from '@/lib/server-auth'
 
+const CRM_STAFF_ROLES = new Set([
+  'OWNER',
+  'OWNER_ADMIN',
+  'FRONT_DESK',
+  'SALES_HEAD',
+  'SALES_CONSULTANT',
+  'FITNESS_CONSULTANT',
+  'MARKETING_HEAD',
+  'SUPERVISOR',
+  'MANAGER',
+])
+
+function isCrmStaff(user: any): boolean {
+  if (!user) return false
+  const roleSlug = String(user.role?.slug || '').toUpperCase()
+  if (user.type === 'MEMBER' || roleSlug === 'MEMBER') return false
+  return CRM_STAFF_ROLES.has(roleSlug)
+}
+
 export async function GET(req: NextRequest) {
   try {
     const { session } = await getServerSession(req)
     if (!session?.user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    if (!isCrmStaff(session.user)) {
+      return NextResponse.json({ error: 'Forbidden: CRM staff access required.' }, { status: 403 })
     }
 
     const { prisma } = await import('@/lib/prisma')
@@ -50,7 +72,21 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    const inquiryId = body.id || `lead_supa_${Date.now()}`
+    const { session: callerSession } = await getServerSession(req).catch(() => ({ session: null }))
+    const callerIsCrmStaff = isCrmStaff(callerSession?.user)
+
+    let inquiryId = `lead_supa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+    if (callerIsCrmStaff && typeof body.id === 'string' && body.id.startsWith('lead_')) {
+      try {
+        const { prisma } = await import('@/lib/prisma')
+        const existing = await prisma.coachNote.findUnique({ where: { id: body.id } }).catch(() => null)
+        if (!existing || existing.authorId === 'CRM_INQUIRY') {
+          inquiryId = body.id
+        }
+      } catch {
+        inquiryId = body.id
+      }
+    }
     const nowIso = new Date().toISOString()
     const tomorrowDate = new Date(Date.now() + 86400000).toISOString().slice(0, 10)
 
@@ -139,6 +175,9 @@ export async function PATCH(req: NextRequest) {
     if (!session?.user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    if (!isCrmStaff(session.user)) {
+      return NextResponse.json({ error: 'Forbidden: CRM staff access required.' }, { status: 403 })
+    }
 
     const body = await req.json()
     const id = body.id || body.leadId
@@ -148,6 +187,9 @@ export async function PATCH(req: NextRequest) {
 
     const { prisma } = await import('@/lib/prisma')
     const existing = await prisma.coachNote.findUnique({ where: { id } }).catch(() => null)
+    if (existing && existing.authorId !== 'CRM_INQUIRY') {
+      return NextResponse.json({ error: 'Forbidden: Cannot modify non-CRM record.' }, { status: 403 })
+    }
     let merged: any = { id, ...body, updatedAt: new Date().toISOString() }
     if (existing) {
       try {
@@ -160,7 +202,7 @@ export async function PATCH(req: NextRequest) {
         where: { id },
         data: { body: JSON.stringify(merged) },
       })
-    } else if (body.name && body.phone) {
+    } else if (body.name && body.phone && String(id).startsWith('lead_')) {
       await prisma.coachNote.create({
         data: {
           id,
@@ -183,6 +225,9 @@ export async function DELETE(req: NextRequest) {
     if (!session?.user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    if (!isCrmStaff(session.user)) {
+      return NextResponse.json({ error: 'Forbidden: CRM staff access required.' }, { status: 403 })
+    }
 
     const url = new URL(req.url)
     let id = url.searchParams.get('id')
@@ -196,6 +241,9 @@ export async function DELETE(req: NextRequest) {
 
     const { prisma } = await import('@/lib/prisma')
     const existing = await prisma.coachNote.findUnique({ where: { id } }).catch(() => null)
+    if (existing && existing.authorId !== 'CRM_INQUIRY') {
+      return NextResponse.json({ error: 'Forbidden: Cannot delete non-CRM record.' }, { status: 403 })
+    }
     if (existing) {
       await prisma.coachNote.delete({ where: { id } }).catch(async () => {
         let prev: Record<string, any> = { id }

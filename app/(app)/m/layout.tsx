@@ -6,6 +6,7 @@ import MemberTopNav from '@/components/app/member/MemberTopNav'
 import MemberQrModal from '@/components/app/member/MemberQrModal'
 import MemberProfileModal from '@/components/app/member/MemberProfileModal'
 import MemberUpgradeModal from '@/components/app/member/MemberUpgradeModal'
+import MemberFreezeRequestModal from '@/components/app/member/MemberFreezeRequestModal'
 import { useAuth } from '@/context/AuthContext'
 import { useMemberPortalSync } from '@/hooks/useMemberPortalSync'
 
@@ -19,6 +20,7 @@ export default function MemberTrainingLayout({
   const [qrModalOpen, setQrModalOpen] = useState(false)
   const [profileModalOpen, setProfileModalOpen] = useState(false)
   const [upgradeModalOpen, setUpgradeModalOpen] = useState(false)
+  const [freezeModalOpen, setFreezeModalOpen] = useState(false)
 
   const memberCode = profile?.memberCode || (user as any)?.member_code || ''
   const memberName = profile?.memberName || user?.name || 'Member'
@@ -37,13 +39,16 @@ export default function MemberTrainingLayout({
     const handleOpenProfile = () => setProfileModalOpen(true)
     const handleOpenQr = () => setQrModalOpen(true)
     const handleOpenUpgrade = () => setUpgradeModalOpen(true)
+    const handleOpenFreeze = () => setFreezeModalOpen(true)
     window.addEventListener('dna:open-profile', handleOpenProfile)
     window.addEventListener('dna:open-qr', handleOpenQr)
     window.addEventListener('dna:open-upgrade', handleOpenUpgrade)
+    window.addEventListener('dna:open-freeze', handleOpenFreeze)
     return () => {
       window.removeEventListener('dna:open-profile', handleOpenProfile)
       window.removeEventListener('dna:open-qr', handleOpenQr)
       window.removeEventListener('dna:open-upgrade', handleOpenUpgrade)
+      window.removeEventListener('dna:open-freeze', handleOpenFreeze)
     }
   }, [])
 
@@ -102,6 +107,18 @@ export default function MemberTrainingLayout({
         open={upgradeModalOpen}
         onOpenChange={setUpgradeModalOpen}
         onUpgraded={() => {
+          refresh()
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('dna360_memberportal_updated'))
+          }
+        }}
+      />
+
+      {/* Member Temporary Freeze Request Modal */}
+      <MemberFreezeRequestModal
+        open={freezeModalOpen}
+        onOpenChange={setFreezeModalOpen}
+        onRequestSubmitted={() => {
           refresh()
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new Event('dna360_memberportal_updated'))

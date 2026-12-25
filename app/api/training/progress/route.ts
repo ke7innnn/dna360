@@ -122,6 +122,8 @@ export async function GET(req: NextRequest) {
           const r = set.reps || 0
           sessionVol += w * r
 
+          if (set.isWarmup) continue
+
           if (w > prMap[sex.exerciseId].maxWeight) {
             prMap[sex.exerciseId].maxWeight = w
             prMap[sex.exerciseId].achievedAt = set.completedAt
@@ -154,7 +156,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       prBoard,
-      volumeTimeline: volumeTimeline.slice(0, 15),
+      volumeTimeline: volumeTimeline.slice(0, 15).reverse(),
       bodyMetrics: metrics,
     })
   } catch (err: any) {

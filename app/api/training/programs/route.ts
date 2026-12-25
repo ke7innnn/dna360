@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { validateTrainingSession } from '@/lib/training/auth-guard'
-import { getGymPrograms, getMemberPrograms, saveProgram, generateCuid } from '@/lib/training/db'
+import { getGymPrograms, getMemberPrograms, getExerciseById, saveProgram, generateCuid } from '@/lib/training/db'
 import { startGymProgram } from '@/lib/training/revisions-service'
 import { prisma } from '@/lib/prisma'
 import type { Program } from '@/types/training'
@@ -112,30 +112,68 @@ export async function POST(req: NextRequest) {
           : null
 
       const progId = generateCuid('prog_custom')
+      const parseRepRange = (raw: unknown): { repsMin: number; repsMax: number; repRange: string } => {
+        const str = String(raw ?? '10').trim()
+        const rangeMatch = str.match(/(\d+)\s*[-–]\s*(\d+)/)
+        if (rangeMatch) {
+          const min = Number(rangeMatch[1]) || 8
+          const max = Number(rangeMatch[2]) || min
+          return { repsMin: min, repsMax: Math.max(min, max), repRange: `${min}-${Math.max(min, max)}` }
+        }
+        const single = parseInt(str, 10) || 10
+        return { repsMin: single, repsMax: single, repRange: String(single) }
+      }
+
       const normalizedDays = Array.isArray(body.days)
-        ? body.days.map((d: any, dIdx: number) => ({
-            id: d.id || generateCuid('pday'),
-            programId: progId,
-            dayNumber: d.dayNumber ?? dIdx + 1,
-            name: d.name || d.dayName || `Day ${dIdx + 1}`,
-            dayOrder: dIdx + 1,
-            exercises: Array.isArray(d.exercises)
-              ? d.exercises.map((ex: any, eIdx: number) => ({
-                  id: ex.id || generateCuid('pex'),
-                  programDayId: d.id || `day_${dIdx + 1}`,
-                  exerciseId: ex.exerciseId || 'ex_bench',
-                  exerciseName: ex.exerciseName || ex.name || 'Exercise',
-                  sortOrder: eIdx + 1,
-                  targetSets: Number(ex.targetSets ?? ex.sets) || 3,
-                  repRange: String(ex.repRange ?? ex.reps ?? '10'),
-                  targetRpe: Number(ex.targetRpe ?? ex.rpe) || 8,
-                  targetWeightKg: ex.weightKg != null ? Number(ex.weightKg) : undefined,
-                  restSeconds: Number(ex.restSeconds) || 90,
-                  progressionRule: ex.progressionRule || 'DOUBLE_PROGRESSION',
-                  notes: ex.notes || null,
-                }))
-              : [],
-          }))
+        ? body.days.map((d: any, dIdx: number) => {
+            const dayLabel = d.label || d.name || d.dayName || `Day ${dIdx + 1}`
+            return {
+              id: d.id || generateCuid('pday'),
+              programId: progId,
+              weekIndex: d.weekIndex ?? 0,
+              dayIndex: d.dayIndex ?? dIdx,
+              dayNumber: d.dayNumber ?? dIdx + 1,
+              label: dayLabel,
+              name: dayLabel,
+              dayOrder: dIdx + 1,
+              exercises: Array.isArray(d.exercises)
+                ? d.exercises.map((ex: any, eIdx: number) => {
+                    const exId = ex.exerciseId || 'ex_bench'
+                    const catalogEx = getExerciseById(exId)
+                    const exName = ex.exerciseName || ex.name || catalogEx?.name || 'Exercise'
+                    const setsNum = Number(ex.sets ?? ex.targetSets) || 3
+                    const { repsMin, repsMax, repRange } = parseRepRange(ex.repRange ?? ex.reps ?? ex.repsMin)
+                    const targetWeight = ex.targetWeight != null ? Number(ex.targetWeight) : ex.targetWeightKg != null ? Number(ex.targetWeightKg) : ex.weightKg != null ? Number(ex.weightKg) : null
+                    const rpeVal = Number(ex.rpe ?? ex.targetRpe) || 8
+                    const restSec = Number(ex.restSeconds) || 90
+                    const noteText = ex.coachNote || ex.notes || null
+                    return {
+                      id: ex.id || generateCuid('pex'),
+                      programDayId: d.id || `day_${dIdx + 1}`,
+                      exerciseId: exId,
+                      exerciseName: exName,
+                      exercise: catalogEx || { id: exId, name: exName },
+                      order: eIdx + 1,
+                      sortOrder: eIdx + 1,
+                      sets: setsNum,
+                      targetSets: setsNum,
+                      repsMin,
+                      repsMax,
+                      repRange,
+                      targetWeight,
+                      targetWeightKg: targetWeight ?? undefined,
+                      rpe: rpeVal,
+                      targetRpe: rpeVal,
+                      restSeconds: restSec,
+                      progressionRule: ex.progressionRule || 'DOUBLE_PROGRESSION',
+                      coachNote: noteText,
+                      notes: noteText,
+                      isOptional: Boolean(ex.isOptional),
+                    }
+                  })
+                : [],
+            }
+          })
         : []
 
       const newProgram: Program = {

@@ -88,20 +88,28 @@ export default function AttendancePage() {
       branchId: branchFilter,
     })
     setLogs(list)
-    setGates(getStoredGates())
     fetch('/api/essl')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (Array.isArray(data?.devices) && data.devices.length > 0) {
           setGates((prev) =>
-            prev.map((g, idx) => ({
-              ...g,
-              status: data.devices[idx]?.status === 'offline' ? 'offline' : g.status,
-            }))
+            prev.map((g, idx) => {
+              const dev = data.devices[idx]
+              if (!dev) return g
+              const mappedStatus =
+                dev.status === 'emergency_unlocked'
+                  ? 'emergency_unlocked'
+                  : dev.status === 'online'
+                    ? 'online'
+                    : 'offline'
+              return { ...g, status: mappedStatus }
+            })
           )
+        } else {
+          setGates(getStoredGates())
         }
       })
-      .catch(() => null)
+      .catch(() => setGates(getStoredGates()))
   }, [search, decisionFilter, branchFilter])
 
   useEffect(() => {

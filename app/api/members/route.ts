@@ -18,27 +18,66 @@ export async function GET(req: NextRequest) {
     const isOwner = roleSlugLower === 'owner' || roleSlugLower === 'owner_admin'
     const canViewAll = isOwner || userCaps.includes('members.view.all')
     const canViewOwn = userCaps.includes('members.view.own')
-
-    if (!canViewAll && !canViewOwn) {
-      return NextResponse.json(
-        {
-          error: `Forbidden: Role '${user.role.name}' does not have permission to view members.`,
-          code: 'FORBIDDEN',
-        },
-        { status: 403 }
-      )
-    }
+    const canViewAudit =
+      isOwner ||
+      userCaps.includes('audit.view') ||
+      roleSlugLower === 'hr_head' ||
+      roleSlugLower === 'supervisor'
+    const canViewInvoices =
+      isOwner || userCaps.includes('billing.view') || userCaps.includes('revenue.view')
 
     const url = new URL(req.url)
     const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10))
-    const pageSize = Math.min(100, Math.max(1, parseInt(url.searchParams.get('pageSize') || '20', 10)))
+    const rawSize = url.searchParams.get('limit') || url.searchParams.get('pageSize') || '20'
+    const pageSize = Math.min(1000, Math.max(1, parseInt(rawSize, 10) || 20))
     const search = url.searchParams.get('search')?.toLowerCase().trim() || ''
     const statusFilter = url.searchParams.get('status') || 'all'
     const unmaskPii = url.searchParams.get('unmasked') === 'true' && isOwner
     const includeInvoices = url.searchParams.get('includeInvoices') === 'true'
     const includeAuditLogs = url.searchParams.get('includeAuditLogs') === 'true'
 
+    if (includeAuditLogs) {
+      if (!canViewAudit) {
+        return NextResponse.json(
+          {
+            error: `Forbidden: Role '${user.role.name}' does not have permission to view audit logs.`,
+            code: 'FORBIDDEN',
+          },
+          { status: 403 }
+        )
+      }
+      try {
+        const { prisma } = await import('@/lib/prisma')
+        const rows = await prisma.coachNote.findMany({
+          where: { authorId: 'SYSTEM_AUDIT' },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+        })
+        const auditLogs = rows
+          .map((r) => {
+            try {
+              return JSON.parse(r.body)
+            } catch {
+              return null
+            }
+          })
+          .filter(Boolean)
+        return NextResponse.json({ auditLogs })
+      } catch (err: any) {
+        return NextResponse.json({ auditLogs: [], warning: err.message })
+      }
+    }
+
     if (includeInvoices) {
+      if (!canViewInvoices) {
+        return NextResponse.json(
+          {
+            error: `Forbidden: Role '${user.role.name}' does not have permission to view invoices.`,
+            code: 'FORBIDDEN',
+          },
+          { status: 403 }
+        )
+      }
       try {
         const { prisma } = await import('@/lib/prisma')
         const dbInvoices = await prisma.invoice.findMany({
@@ -80,27 +119,14 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    if (includeAuditLogs) {
-      try {
-        const { prisma } = await import('@/lib/prisma')
-        const rows = await prisma.coachNote.findMany({
-          where: { authorId: 'SYSTEM_AUDIT' },
-          orderBy: { createdAt: 'desc' },
-          take: 100,
-        })
-        const auditLogs = rows
-          .map((r) => {
-            try {
-              return JSON.parse(r.body)
-            } catch {
-              return null
-            }
-          })
-          .filter(Boolean)
-        return NextResponse.json({ auditLogs })
-      } catch (err: any) {
-        return NextResponse.json({ auditLogs: [], warning: err.message })
-      }
+    if (!canViewAll && !canViewOwn) {
+      return NextResponse.json(
+        {
+          error: `Forbidden: Role '${user.role.name}' does not have permission to view members.`,
+          code: 'FORBIDDEN',
+        },
+        { status: 403 }
+      )
     }
 
     // 1. Query Supabase Central PostgreSQL Database
@@ -387,6 +413,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Member payload required' }, { status: 400 })
     }
 
+    const isMaskedPhone = (p?: string | null) => !p || /[*X•]/.test(p)
     const upserted = await prisma.member.upsert({
       where: { id: m.id },
       update: {
@@ -394,7 +421,7 @@ export async function POST(req: NextRequest) {
         lastName: m.last_name || m.lastName || undefined,
         name: m.name || `${m.first_name || ''} ${m.last_name || ''}`.trim() || undefined,
         email: m.email ?? undefined,
-        phone: m.phone ?? undefined,
+        phone: isMaskedPhone(m.phone) ? undefined : m.phone,
         gender: m.gender ?? undefined,
         dob: m.dob !== undefined ? m.dob : undefined,
         status: m.status ?? undefined,

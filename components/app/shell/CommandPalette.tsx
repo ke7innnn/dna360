@@ -42,88 +42,98 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
     }
   }, [isOpen])
 
-  // Static Quick Actions
+  // Static Quick Actions filtered by caller capabilities
   const staticActions: ActionItem[] = useMemo(
-    () => [
-      {
-        id: 'act_checkin',
-        title: 'Quick Member Check-in',
-        subtitle: 'Scan gate barcode or enter member code at turnstile',
-        category: 'ACTIONS',
-        icon: <UserCheck className="w-4 h-4 text-[#3B82F6]" />,
-        perform: () => {
-          router.push('/front-desk')
-          onClose()
+    () => {
+      const actions: (ActionItem & { allowed: boolean })[] = [
+        {
+          id: 'act_checkin',
+          title: 'Quick Member Check-in',
+          subtitle: 'Scan gate barcode or enter member code at turnstile',
+          category: 'ACTIONS',
+          icon: <UserCheck className="w-4 h-4 text-[#3B82F6]" />,
+          allowed: can('checkin.view') || can('checkin.operate'),
+          perform: () => {
+            router.push('/front-desk')
+            onClose()
+          },
         },
-      },
-      {
-        id: 'act_new_lead',
-        title: 'Add New CRM Lead',
-        subtitle: 'Capture walk-in or phone trial inquiry',
-        category: 'ACTIONS',
-        icon: <PlusCircle className="w-4 h-4 text-[#10B981]" />,
-        perform: () => {
-          router.push('/leads')
-          onClose()
+        {
+          id: 'act_new_lead',
+          title: 'Add New CRM Lead',
+          subtitle: 'Capture walk-in or phone trial inquiry',
+          category: 'ACTIONS',
+          icon: <PlusCircle className="w-4 h-4 text-[#10B981]" />,
+          allowed: can('leads.manage'),
+          perform: () => {
+            router.push('/leads')
+            onClose()
+          },
         },
-      },
-      {
-        id: 'act_billing',
-        title: 'Record Member Payment',
-        subtitle: 'Generate GST tax invoice DNA/2026-27/XXXX',
-        category: 'ACTIONS',
-        icon: <DollarSign className="w-4 h-4 text-[#F59E0B]" />,
-        perform: () => {
-          router.push('/billing')
-          onClose()
+        {
+          id: 'act_billing',
+          title: 'Record Member Payment',
+          subtitle: 'Generate GST tax invoice DNA/2026-27/XXXX',
+          category: 'ACTIONS',
+          icon: <DollarSign className="w-4 h-4 text-[#F59E0B]" />,
+          allowed: can('billing.view'),
+          perform: () => {
+            router.push('/billing')
+            onClose()
+          },
         },
-      },
-      {
-        id: 'nav_overview',
-        title: 'Go to Club Overview',
-        subtitle: 'Executive KPIs, turnstile traffic, and revenue',
-        category: 'NAVIGATION',
-        icon: <Flame className="w-4 h-4 text-[#60A5FA]" />,
-        perform: () => {
-          router.push('/overview')
-          onClose()
+        {
+          id: 'nav_overview',
+          title: 'Go to Club Overview',
+          subtitle: 'Executive KPIs, turnstile traffic, and revenue',
+          category: 'NAVIGATION',
+          icon: <Flame className="w-4 h-4 text-[#60A5FA]" />,
+          allowed: true,
+          perform: () => {
+            router.push('/overview')
+            onClose()
+          },
         },
-      },
-      {
-        id: 'nav_members',
-        title: 'Go to Member Directory',
-        subtitle: 'View 659 registered members & renewal status',
-        category: 'NAVIGATION',
-        icon: <Users className="w-4 h-4 text-[#A78BFA]" />,
-        perform: () => {
-          router.push('/members')
-          onClose()
+        {
+          id: 'nav_members',
+          title: 'Go to Member Directory',
+          subtitle: 'View registered members & renewal status',
+          category: 'NAVIGATION',
+          icon: <Users className="w-4 h-4 text-[#A78BFA]" />,
+          allowed: can('members.view.all') || can('members.view.own'),
+          perform: () => {
+            router.push('/members')
+            onClose()
+          },
         },
-      },
-      {
-        id: 'nav_classes',
-        title: 'Go to Classes & PT Timetable',
-        subtitle: 'Studio schedules, Pilates, and trainer allocations',
-        category: 'NAVIGATION',
-        icon: <Calendar className="w-4 h-4 text-[#EC4899]" />,
-        perform: () => {
-          router.push('/classes')
-          onClose()
+        {
+          id: 'nav_classes',
+          title: 'Go to Classes & PT Timetable',
+          subtitle: 'Studio schedules, Pilates, and trainer allocations',
+          category: 'NAVIGATION',
+          icon: <Calendar className="w-4 h-4 text-[#EC4899]" />,
+          allowed: true,
+          perform: () => {
+            router.push('/classes')
+            onClose()
+          },
         },
-      },
-      {
-        id: 'act_export_members',
-        title: 'Export Full Member Directory (CSV)',
-        subtitle: 'Restricted to Club Owner · Rate limited',
-        category: 'EXPORTS',
-        icon: <Download className="w-4 h-4 text-[#34D399]" />,
-        perform: () => {
-          window.open('/api/members/export', '_blank')
-          onClose()
+        {
+          id: 'act_export_members',
+          title: 'Export Full Member Directory (CSV)',
+          subtitle: 'Restricted to Club Owner · Rate limited',
+          category: 'EXPORTS',
+          icon: <Download className="w-4 h-4 text-[#34D399]" />,
+          allowed: can('members.export'),
+          perform: () => {
+            window.open('/api/members/export', '_blank')
+            onClose()
+          },
         },
-      },
-    ],
-    [router, onClose]
+      ]
+      return actions.filter((a) => a.allowed)
+    },
+    [router, onClose, can]
   )
 
   // Search Members (Top 8 matching)

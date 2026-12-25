@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import { Calendar, User, Users, CheckCircle, AlertTriangle, Clock } from 'lucide-react'
 import { Modal } from '@/components/app/ui/modal'
 import { Button } from '@/components/app/ui/button'
@@ -31,6 +31,14 @@ export default function BookClassModal({
   const [selectedMemberId, setSelectedMemberId] = useState<string>(members[0]?.id || '')
   const [useAdjustmentCredit, setUseAdjustmentCredit] = useState(false)
   const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    if (session?.id) {
+      setSelectedSessionId(session.id)
+    } else if (!selectedSessionId && sessions[0]?.id) {
+      setSelectedSessionId(sessions[0].id)
+    }
+  }, [session?.id, open, sessions, selectedSessionId])
 
   const selectedSession = sessions.find((s) => s.id === selectedSessionId) || session
   const selectedMember = members.find((m) => m.id === selectedMemberId)

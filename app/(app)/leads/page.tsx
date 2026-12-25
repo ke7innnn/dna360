@@ -401,7 +401,13 @@ export default function LeadsPage() {
       <MemberOnboardingModal
         open={onboardingOpen}
         onOpenChange={setOnboardingOpen}
-        onMemberCreated={refreshData}
+        initialLead={selectedLead}
+        onMemberCreated={() => {
+          if (selectedLead?.id) {
+            updateLeadStage(selectedLead.id, 'converted')
+          }
+          refreshData()
+        }}
       />
     </div>
   )

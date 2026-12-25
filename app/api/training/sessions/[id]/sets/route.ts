@@ -110,3 +110,49 @@ export async function POST(
     return NextResponse.json({ error: err.message || 'Failed to log set' }, { status: 500 })
   }
 }
+
+export async function DELETE(
+  req: NextRequest,
+  { params }: { params: { id: string } }
+) {
+  try {
+    const auth = await validateTrainingSession(req)
+    if (!auth.ok) return auth.response!
+
+    const memSession = getSessionById(params.id)
+    const dbSession = !memSession
+      ? await prisma.workoutSession.findUnique({ where: { id: params.id }, select: { memberId: true } }).catch(() => null)
+      : null
+    const memberId = memSession?.memberId || dbSession?.memberId
+    if (!memberId) return NextResponse.json({ error: 'Session not found' }, { status: 404 })
+
+    const access = canAccessMemberTraining(auth.user!, memberId)
+    if (!access.allowed) return NextResponse.json({ error: access.reason || 'Forbidden' }, { status: 403 })
+
+    const url = new URL(req.url)
+    let clientLogId = url.searchParams.get('clientLogId')
+    if (!clientLogId) {
+      const body = await req.json().catch(() => ({}))
+      clientLogId = body.clientLogId
+    }
+    if (!clientLogId) {
+      return NextResponse.json({ error: 'clientLogId is required' }, { status: 400 })
+    }
+
+    if (memSession) {
+      for (const ex of memSession.exercises || []) {
+        ex.setLogs = (ex.setLogs || []).filter((sl) => sl.clientLogId !== clientLogId)
+      }
+    }
+
+    if (process.env.NODE_ENV !== 'test') {
+      await prisma.setLog.deleteMany({ where: { clientLogId } }).catch((dbErr) => {
+        console.warn('Supabase SetLog delete notice:', dbErr)
+      })
+    }
+
+    return NextResponse.json({ success: true, clientLogId })
+  } catch (err: any) {
+    return NextResponse.json({ error: err.message || 'Failed to delete set' }, { status: 500 })
+  }
+}

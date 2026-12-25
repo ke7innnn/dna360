@@ -34,8 +34,25 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const rawPolicy = String(body.adaptationPolicy || 'FLEXIBLE').toUpperCase()
+    const normalizedPolicy: 'LOCKED' | 'SWAP_ONLY' | 'FLEXIBLE' =
+      rawPolicy === 'STRICT' || rawPolicy === 'LOCKED'
+        ? 'LOCKED'
+        : rawPolicy === 'SWAP_ONLY'
+          ? 'SWAP_ONLY'
+          : 'FLEXIBLE'
+
+    const targetTrainerId =
+      isSuperRole && typeof body.trainerId === 'string' && body.trainerId.trim()
+        ? body.trainerId.trim()
+        : user.id
+    const targetTrainerName =
+      isSuperRole && typeof body.trainerName === 'string' && body.trainerName.trim()
+        ? body.trainerName.trim()
+        : user.name
+
     const memberProgram = assignProgramToClient(user, body.memberId, body.programId, {
-      adaptationPolicy: body.adaptationPolicy,
+      adaptationPolicy: normalizedPolicy,
       scheduleMode: body.scheduleMode,
       scheduleDays: body.scheduleDays,
       startDate: body.startDate,
@@ -46,28 +63,33 @@ export async function POST(req: NextRequest) {
       await prisma.member.update({
         where: { id: body.memberId },
         data: {
-          assignedTrainerId: user.id,
-          assignedTrainerName: user.name,
+          assignedTrainerId: targetTrainerId,
+          assignedTrainerName: targetTrainerName,
         },
       })
 
       if (memberProgram) {
+        await prisma.memberProgram.updateMany({
+          where: { memberId: body.memberId, status: 'ACTIVE' },
+          data: { status: 'ARCHIVED' },
+        })
         await prisma.memberProgram.upsert({
           where: { id: memberProgram.id },
           update: {
-            trainerId: user.id,
+            trainerId: targetTrainerId,
+            adaptationPolicy: normalizedPolicy,
             status: 'ACTIVE',
             snapshot: (memberProgram.snapshot as any) || {},
           },
           create: {
             id: memberProgram.id,
             memberId: body.memberId,
-            trainerId: user.id,
+            trainerId: targetTrainerId,
             coachingMode: 'TRAINER_LED',
             sourceProgramId: memberProgram.sourceProgramId || body.programId,
             currentVersion: memberProgram.currentVersion || 1,
             snapshot: (memberProgram.snapshot as any) || {},
-            adaptationPolicy: (memberProgram.adaptationPolicy as any) || 'FLEXIBLE',
+            adaptationPolicy: normalizedPolicy,
             scheduleMode: (memberProgram.scheduleMode as any) || 'FLEXIBLE',
             scheduleDays: memberProgram.scheduleDays || [1, 3, 5],
             sessionsPerWeek: memberProgram.sessionsPerWeek || 3,
@@ -76,8 +98,14 @@ export async function POST(req: NextRequest) {
           },
         })
       }
-    } catch (dbErr) {
-      console.warn('Supabase trainer program assign sync notice:', dbErr)
+    } catch (dbErr: any) {
+      console.error('Supabase trainer program assign sync error:', dbErr)
+      if (process.env.NODE_ENV !== 'test') {
+        return NextResponse.json(
+          { error: dbErr?.message || 'Failed to persist program assignment to database.' },
+          { status: 500 }
+        )
+      }
     }
 
     return NextResponse.json({ memberProgram }, { status: 201 })

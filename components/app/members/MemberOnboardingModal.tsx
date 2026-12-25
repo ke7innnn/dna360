@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import {
   User, Mail, Phone, Calendar, ShieldCheck, HeartPulse,
   CreditCard, CheckCircle, ArrowRight, ArrowLeft, Sparkles, Building2,
@@ -30,10 +30,12 @@ export default function MemberOnboardingModal({
   open,
   onOpenChange,
   onMemberCreated,
+  initialLead,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   onMemberCreated?: (member: Member) => void
+  initialLead?: { id: string; name: string; phone?: string; email?: string } | null
 }) {
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1)
 
@@ -75,6 +77,15 @@ export default function MemberOnboardingModal({
   const gst = backCalculateGst(netInclusiveMinor, 0.05)
 
   const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    if (!open || !initialLead) return
+    const parts = (initialLead.name || '').trim().split(/\s+/)
+    setFirstName(parts[0] || '')
+    setLastName(parts.slice(1).join(' '))
+    if (initialLead.phone) setPhone(initialLead.phone)
+    if (initialLead.email) setEmail(initialLead.email)
+  }, [open, initialLead])
 
   const executeCompleteOnboarding = (
     paymentRef?: string,

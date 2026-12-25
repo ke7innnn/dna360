@@ -11,7 +11,7 @@ export async function GET(req: NextRequest) {
 
     const user = auth.user!
     const roleSlug = (user.role?.slug || '').toUpperCase()
-    if (roleSlug !== 'TRAINER' && roleSlug !== 'HEAD_TRAINER' && roleSlug !== 'OWNER' && roleSlug !== 'OWNER_ADMIN') {
+    if (!['TRAINER', 'GENERAL_TRAINER', 'HEAD_TRAINER', 'OWNER', 'OWNER_ADMIN'].includes(roleSlug)) {
       return NextResponse.json({ error: 'Trainer role required.' }, { status: 403 })
     }
 

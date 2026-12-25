@@ -35,6 +35,8 @@ export default function MembersPage() {
     }
     return 'all'
   })
+  const [planFilter, setPlanFilter] = useState<string>('all')
+  const [trainerFilter, setTrainerFilter] = useState<string>('all')
   const [selectedMember, setSelectedMember] = useState<Member | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [onboardingOpen, setOnboardingOpen] = useState(false)
@@ -76,6 +78,23 @@ export default function MembersPage() {
       list = list.filter((m) => m.status === 'inactive' || m.status === 'blacklisted')
     }
 
+    if (planFilter !== 'all') {
+      list = list.filter((m) => {
+        const ms = m.active_memberships || []
+        return ms.some(
+          (p: any) =>
+            p.product_category === planFilter ||
+            String(p.product_name || '').toLowerCase().includes(planFilter.replace('_', ' '))
+        )
+      })
+    }
+
+    if (trainerFilter === 'unassigned') {
+      list = list.filter((m) => !m.assigned_trainer_name)
+    } else if (trainerFilter !== 'all') {
+      list = list.filter((m) => m.assigned_trainer_name === trainerFilter)
+    }
+
     if (isTrainerScoped && user?.assignedClientIds) {
       list = list.filter((m) => user.assignedClientIds?.includes(m.id) || m.id === 'mem_001')
     }
@@ -91,7 +110,7 @@ export default function MembersPage() {
 
     if (typeof window !== 'undefined') {
       try {
-        const res = await fetch('/api/members?limit=250')
+        const res = await fetch('/api/members?limit=700')
         if (res.ok) {
           const data = await res.json()
           if (data.members && Array.isArray(data.members) && data.members.length > 0) {
@@ -150,7 +169,15 @@ export default function MembersPage() {
         // Fallback to local members when offline
       }
     }
-  }, [search, statusFilter, isTrainerScoped, user?.assignedClientIds])
+  }, [search, statusFilter, planFilter, trainerFilter, isTrainerScoped, user?.assignedClientIds])
+
+  const trainerOptions = useMemo(() => {
+    const names = new Set<string>()
+    for (const m of allMembersBase) {
+      if (m.assigned_trainer_name) names.add(m.assigned_trainer_name)
+    }
+    return Array.from(names).sort()
+  }, [allMembersBase])
 
   useEffect(() => {
     refreshMembers()
@@ -269,24 +296,44 @@ export default function MembersPage() {
           <ChevronDown className="w-3 h-3 text-[var(--ink-3)]" />
         </button>
 
-        <button
-          onClick={() => {
-            setStatusFilter(statusFilter === 'expiring_soon' ? 'all' : 'expiring_soon')
+        <select
+          value={planFilter}
+          onChange={(e) => {
+            setPlanFilter(e.target.value)
             setPage(1)
           }}
+          aria-label="Filter by plan"
           className={cn(
-            'console-chip flex items-center gap-1.5 text-xs',
-            statusFilter === 'expiring_soon' && 'border-[#FFC24B] text-[#FFC24B]'
+            'console-chip text-xs bg-[var(--surface)] outline-none cursor-pointer',
+            planFilter !== 'all' && 'border-[#FFC24B] text-[#FFC24B]'
           )}
         >
-          <span>Plan</span>
-          <ChevronDown className="w-3 h-3 text-[var(--ink-3)]" />
-        </button>
+          <option value="all">Plan: All</option>
+          <option value="gym_membership">Gym Membership</option>
+          <option value="reformer_pilates">Reformer Pilates</option>
+          <option value="personal_training">Personal Training</option>
+        </select>
 
-        <button className="console-chip flex items-center gap-1.5 text-xs">
-          <span>Trainer</span>
-          <ChevronDown className="w-3 h-3 text-[var(--ink-3)]" />
-        </button>
+        <select
+          value={trainerFilter}
+          onChange={(e) => {
+            setTrainerFilter(e.target.value)
+            setPage(1)
+          }}
+          aria-label="Filter by trainer"
+          className={cn(
+            'console-chip text-xs bg-[var(--surface)] outline-none cursor-pointer',
+            trainerFilter !== 'all' && 'border-[#38BDF8] text-[#38BDF8]'
+          )}
+        >
+          <option value="all">Trainer: All</option>
+          <option value="unassigned">Self / Unassigned</option>
+          {trainerOptions.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
 
         <button
           onClick={() => {

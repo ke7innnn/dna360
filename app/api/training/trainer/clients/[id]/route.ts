@@ -98,21 +98,62 @@ export async function GET(
       return NextResponse.json({ error: `Client with ID '${targetMemberId}' not found.` }, { status: 404 })
     }
 
+    const loadTrainingRecords = async (memberId: string) => {
+      let activeProgram: any = getActiveMemberProgram(memberId)
+      let sessions: any[] = getMemberSessions(memberId)
+      try {
+        const [dbProg, dbSessions] = await Promise.all([
+          prisma.memberProgram.findFirst({
+            where: { memberId, status: 'ACTIVE' },
+            orderBy: { startDate: 'desc' },
+          }),
+          prisma.workoutSession.findMany({
+            where: { memberId },
+            include: {
+              exercises: {
+                include: { setLogs: { orderBy: { setIndex: 'asc' } }, exercise: true },
+                orderBy: { order: 'asc' },
+              },
+            },
+            orderBy: { scheduledDate: 'desc' },
+            take: 10,
+          }),
+        ])
+        if (dbProg) {
+          activeProgram = {
+            ...dbProg,
+            startDate: dbProg.startDate.toISOString(),
+            endDate: dbProg.endDate ? dbProg.endDate.toISOString() : null,
+          }
+        }
+        if (dbSessions.length > 0) {
+          sessions = dbSessions.map((s) => ({
+            ...s,
+            scheduledDate: s.scheduledDate?.toISOString() || null,
+            startedAt: s.startedAt?.toISOString() || null,
+            completedAt: s.completedAt?.toISOString() || null,
+          }))
+        }
+      } catch {
+        // fallback to in-memory records
+      }
+      return { activeProgram, recentSessions: sessions.slice(0, 10) }
+    }
+
     // 1. Executive Admin / Owner / Head Trainer have global coaching oversight
     if (roleSlug === 'owner_admin' || roleSlug === 'owner' || roleSlug === 'head_trainer') {
-      const activeProgram = getActiveMemberProgram(member.id)
-      const sessions = getMemberSessions(member.id)
+      const { activeProgram, recentSessions } = await loadTrainingRecords(member.id)
       return NextResponse.json({
         success: true,
         client: member,
         activeProgram,
-        recentSessions: sessions.slice(0, 10),
+        recentSessions,
       })
     }
 
     // 2. General Trainer: Strict Server-Side IDOR Barrier (§4)
     if (roleSlug === 'general_trainer' || roleSlug === 'trainer') {
-      const activeProgram = getActiveMemberProgram(member.id)
+      const { activeProgram, recentSessions } = await loadTrainingRecords(member.id)
       const isAssignedTrainer =
         member.assigned_trainer_id === user.id ||
         activeProgram?.trainerId === user.id ||
@@ -129,12 +170,11 @@ export async function GET(
         )
       }
 
-      const sessions = getMemberSessions(member.id)
       return NextResponse.json({
         success: true,
         client: member,
         activeProgram,
-        recentSessions: sessions.slice(0, 10),
+        recentSessions,
       })
     }
 
@@ -149,13 +189,12 @@ export async function GET(
           { status: 403 }
         )
       }
-      const activeProgram = getActiveMemberProgram(member.id)
-      const sessions = getMemberSessions(member.id)
+      const { activeProgram, recentSessions } = await loadTrainingRecords(member.id)
       return NextResponse.json({
         success: true,
         client: member,
         activeProgram,
-        recentSessions: sessions.slice(0, 10),
+        recentSessions,
       })
     }
 

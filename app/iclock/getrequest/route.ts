@@ -3,6 +3,7 @@ import {
   dequeueAdmsCommandsPersistent,
   recordAdmsHeartbeatPersistent,
 } from '@/lib/essl-adms-store'
+import { validateAdmsRequest } from '@/lib/essl-adms-auth'
 
 export const dynamic = 'force-dynamic'
 
@@ -12,13 +13,12 @@ export const dynamic = 'force-dynamic'
  * Delivers queued commands (door unlock, member provision with expiry, or expired member block).
  */
 export async function GET(req: NextRequest) {
-  const { searchParams } = new URL(req.url)
-  const sn = searchParams.get('SN') || searchParams.get('sn') || 'SDE7261100390'
-  const ip = req.headers.get('x-forwarded-for') || undefined
+  const auth = await validateAdmsRequest(req)
+  if (!auth.ok) return auth.response
 
-  await recordAdmsHeartbeatPersistent(sn, ip, 'GET /iclock/getrequest')
+  await recordAdmsHeartbeatPersistent(auth.sn, auth.ip, 'GET /iclock/getrequest')
 
-  const commands = await dequeueAdmsCommandsPersistent(sn, 5)
+  const commands = await dequeueAdmsCommandsPersistent(auth.sn, 5)
   if (commands.length === 0) {
     return new NextResponse('OK\n', {
       status: 200,

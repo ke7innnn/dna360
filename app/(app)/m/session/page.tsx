@@ -379,6 +379,11 @@ function ActiveWorkoutSessionContent() {
             setRestRemaining(ex.suggestedRestSec || 90)
             setIsRestActive(true)
             persistSetToServer(ex, updated)
+          } else if (sessionId && s.clientLogId) {
+            fetch(
+              `/api/training/sessions/${encodeURIComponent(sessionId)}/sets?clientLogId=${encodeURIComponent(s.clientLogId)}`,
+              { method: 'DELETE' }
+            ).catch(() => {})
           }
           return updated
         })
@@ -619,6 +624,23 @@ function ActiveWorkoutSessionContent() {
     [platePerSideWeight]
   )
 
+  const handleDiscardSession = async () => {
+    if (!sessionId) {
+      router.push('/m/programs')
+      return
+    }
+    try {
+      await fetch(`/api/training/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE',
+      })
+      toast.success('Workout session discarded')
+    } catch {
+      // navigate away regardless
+    } finally {
+      router.push('/m/programs')
+    }
+  }
+
   const handleFinishWorkoutConfirmed = async () => {
     if (isSavingWorkout) return
     if (completedSetsAcrossWorkout === 0) {
@@ -694,6 +716,16 @@ function ActiveWorkoutSessionContent() {
                 Powai Studio · {profile?.assignedTrainer || 'Self-Coached'}
               </p>
             </div>
+
+            <button
+              type="button"
+              onClick={handleDiscardSession}
+              className="w-9 h-9 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 flex items-center justify-center text-red-400 shrink-0 cursor-pointer"
+              aria-label="Discard workout session"
+              title="Discard workout session"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
 
             <button
               onClick={() => setIsSessionPaused(!isSessionPaused)}

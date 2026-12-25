@@ -32,6 +32,7 @@ export default function ClassRosterDrawer({
 }) {
   if (!session) return null
 
+  const handleBookMember = onOpenBookModal || onBookMember
   const capacity = session.capacity || 8
   const occupancyPct = Math.round((session.bookedCount / capacity) * 100)
   const isFull = session.bookedCount >= capacity
@@ -146,11 +147,11 @@ export default function ClassRosterDrawer({
               <span>Confirmed Attendees ({confirmedBookings.length})</span>
             </h3>
 
-            {onOpenBookModal && (
+            {handleBookMember && (
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => onOpenBookModal(session)}
+                onClick={() => handleBookMember(session)}
                 icon={<UserPlus className="w-3.5 h-3.5" />}
               >
                 Book Member

@@ -14,7 +14,7 @@ export async function GET(req: NextRequest) {
     const roleSlug = (user.role?.slug || '').toUpperCase()
     const isMember = user.type === 'MEMBER' || roleSlug === 'MEMBER'
     const isTrainer = roleSlug === 'TRAINER' || roleSlug === 'GENERAL_TRAINER'
-    const isPrivilegeStaff = ['OWNER', 'OWNER_ADMIN', 'HEAD_TRAINER', 'FRONT_DESK', 'SALES_HEAD', 'SALES_CONSULTANT', 'HR_HEAD', 'SUPERVISOR'].includes(roleSlug)
+    const isPrivilegeStaff = ['OWNER', 'OWNER_ADMIN', 'HEAD_TRAINER', 'FRONT_DESK', 'SALES_HEAD', 'SALES_CONSULTANT', 'FITNESS_CONSULTANT', 'MANAGER', 'HR_HEAD', 'SUPERVISOR'].includes(roleSlug)
 
     if (!isMember && !isTrainer && !isPrivilegeStaff) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -236,7 +236,9 @@ export async function POST(req: NextRequest) {
       const newRemaining = Math.max(0, freshMs?.sessionsRemaining ?? 0)
       const newConsumed = freshMs?.sessionsConsumed ?? ((ptMembership.sessionsConsumed || 0) + 1)
 
-      if (newRemaining === 0 && freshMs) {
+      const isStandalonePtPack =
+        freshMs && (freshMs.category === 'personal_training' || freshMs.category === 'pt')
+      if (newRemaining === 0 && isStandalonePtPack) {
         await tx.membership.update({
           where: { id: freshMs.id },
           data: { status: 'expired' },

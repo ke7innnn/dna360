@@ -54,10 +54,42 @@ export async function GET(req: NextRequest) {
   }
 
   const cfg = await getPersistedEsslConfig()
-  const [pingResult, admsStatus] = await Promise.all([
+  const [pingResult, admsStatus, emergencyRow] = await Promise.all([
     esslCheckDeviceHeartbeat(cfg.deviceCode, cfg),
     getAdmsDeviceStatus(cfg.deviceCode),
+    prisma.coachNote.findUnique({ where: { id: 'cfg_essl_emergency' } }).catch(() => null),
   ])
+
+  let emergencyUnlocked = false
+  if (emergencyRow?.body) {
+    try {
+      emergencyUnlocked = Boolean(JSON.parse(emergencyRow.body)?.emergencyUnlocked)
+    } catch {
+      // ignore parse error
+    }
+  }
+
+  const primaryOnline = Boolean(admsStatus.online || (pingResult.mode === 'LIVE_SOAP' && pingResult.success))
+  const devices = [
+    {
+      id: 'gate_pow_01',
+      serialNumber: cfg.deviceCode,
+      name: 'Main Turnstile Gate 1',
+      status: emergencyUnlocked ? 'emergency_unlocked' : primaryOnline ? 'online' : 'offline',
+      lastSeenAt: admsStatus.lastSeenAt || null,
+    },
+    ...(cfg.secondaryDeviceCode
+      ? [
+          {
+            id: 'gate_pow_02',
+            serialNumber: cfg.secondaryDeviceCode,
+            name: 'Turnstile Gate 2',
+            status: emergencyUnlocked ? 'emergency_unlocked' : primaryOnline ? 'online' : 'offline',
+            lastSeenAt: admsStatus.lastSeenAt || null,
+          },
+        ]
+      : []),
+  ]
 
   return NextResponse.json({
     config: {
@@ -66,6 +98,8 @@ export async function GET(req: NextRequest) {
     },
     heartbeat: pingResult,
     admsStatus,
+    emergencyUnlocked,
+    devices,
   })
 }
 
@@ -243,9 +277,25 @@ export async function POST(req: NextRequest) {
       for (const sn of devices) {
         await queueAdmsCommandPersistent(sn, cmd)
       }
+      const emergencyUnlocked = action === 'UNLOCK_ALL'
+      await prisma.coachNote
+        .upsert({
+          where: { id: 'cfg_essl_emergency' },
+          create: {
+            id: 'cfg_essl_emergency',
+            authorId: 'CLUB_CONFIG',
+            memberId: 'SYSTEM_CLUB',
+            body: JSON.stringify({ emergencyUnlocked, updatedAt: new Date().toISOString(), by: session.user.name }),
+          },
+          update: {
+            body: JSON.stringify({ emergencyUnlocked, updatedAt: new Date().toISOString(), by: session.user.name }),
+          },
+        })
+        .catch(() => {})
       return NextResponse.json({
         success: true,
         action,
+        emergencyUnlocked,
         devices,
         command: cmd,
       })
@@ -405,7 +455,7 @@ export async function POST(req: NextRequest) {
             body: JSON.stringify(updatedCfg),
           },
         })
-        .catch(() => {})
+        .catch(() => { })
 
       return NextResponse.json({
         success: true,

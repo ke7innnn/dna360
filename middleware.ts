@@ -43,6 +43,7 @@ const PUBLIC_PATH_PREFIXES = [
   '/api/inquiries',
   '/api/auth/login',
   '/api/auth/session',
+  '/api/auth/forgot-password',
   '/api/member/delete-account',
   '/api/webhooks/',
   '/api/health',
@@ -352,6 +353,61 @@ export async function middleware(req: NextRequest) {
         const redirectResponse = NextResponse.redirect(memberHome, 307)
         addSecurityHeaders(redirectResponse)
         return redirectResponse
+      }
+    } else if (!pathname.startsWith('/api/')) {
+      // Staff-to-staff page route boundaries
+      const STAFF_ROUTE_GUARDS: Array<{ prefixes: string[]; allowed: Set<string> }> = [
+        {
+          prefixes: ['/analytics', '/revenue'],
+          allowed: new Set(['owner', 'owner_admin', 'hr_head', 'marketing_head', 'sales_head']),
+        },
+        {
+          prefixes: ['/settings'],
+          allowed: new Set(['owner', 'owner_admin']),
+        },
+        {
+          prefixes: ['/audit-log'],
+          allowed: new Set(['owner', 'owner_admin', 'hr_head', 'supervisor']),
+        },
+        {
+          prefixes: ['/billing'],
+          allowed: new Set([
+            'owner',
+            'owner_admin',
+            'front_desk',
+            'sales_head',
+            'sales_consultant',
+            'fitness_consultant',
+            'supervisor',
+            'manager',
+          ]),
+        },
+        {
+          prefixes: ['/leads'],
+          allowed: new Set([
+            'owner',
+            'owner_admin',
+            'front_desk',
+            'sales_head',
+            'sales_consultant',
+            'fitness_consultant',
+            'marketing_head',
+            'supervisor',
+            'manager',
+          ]),
+        },
+      ]
+
+      for (const guard of STAFF_ROUTE_GUARDS) {
+        if (guard.prefixes.some((p) => pathname === p || pathname.startsWith(`${p}/`))) {
+          if (!guard.allowed.has(roleSlug)) {
+            const redirectUrl = new URL(getStaffRedirect(session.role_slug), req.url)
+            const redirectResponse = NextResponse.redirect(redirectUrl, 307)
+            addSecurityHeaders(redirectResponse)
+            return redirectResponse
+          }
+          break
+        }
       }
     }
 

@@ -78,7 +78,10 @@ export async function POST(req: NextRequest) {
 
           const refreshedMs = await tx.membership.findUnique({ where: { id: ptMs.id } })
           const newRemaining = Math.max(0, refreshedMs?.sessionsRemaining ?? 0)
-          if (newRemaining === 0 && refreshedMs) {
+          const isStandalonePtPack =
+            refreshedMs &&
+            (refreshedMs.category === 'personal_training' || refreshedMs.category === 'pt')
+          if (newRemaining === 0 && isStandalonePtPack) {
             await tx.membership.update({
               where: { id: refreshedMs.id },
               data: { status: 'expired' },
