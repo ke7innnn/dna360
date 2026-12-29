@@ -27,7 +27,7 @@ import { getStoredInvoices } from '@/lib/billing'
 import { getStoredPosSales } from '@/lib/frontdesk'
 import { getRevenueMix } from '@/lib/analytics'
 import { formatINR } from '@/lib/gst'
-import { getProductionBiometricStaff } from '@/lib/auth'
+import { PRODUCTION_STAFF_COUNT } from '@/lib/auth-client'
 import { logAuditEvent } from '@/lib/audit'
 import { toast } from '@/components/app/ui/toast'
 
@@ -246,7 +246,7 @@ export default function FloorOverviewPage() {
       ptRevMinor,
       ptPct: revMix.ptPct,
       activePtClientsCount,
-      staffCount: getProductionBiometricStaff().length,
+      staffCount: PRODUCTION_STAFF_COUNT,
     }
   }, [metrics, refreshTick, remoteMembers, remoteInvoices])
 

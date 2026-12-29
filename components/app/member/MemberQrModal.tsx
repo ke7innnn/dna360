@@ -69,7 +69,7 @@ export default function MemberQrModal({
       {isOpen && (
         <div
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/80 backdrop-blur-xl"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 sm:p-6 bg-black/80 backdrop-blur-xl"
         >
           <motion.div
             onClick={(e) => e.stopPropagation()}

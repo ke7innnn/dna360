@@ -4,6 +4,7 @@ import {
   getServerSession,
   createServerSession,
   destroyServerSession,
+  revokeAllSessionsForUser,
   validatePasswordComplexity,
   SESSION_COOKIE_NAME,
 } from '@/lib/server-auth'
@@ -102,6 +103,8 @@ export async function POST(req: NextRequest) {
 
     // Hash password with cost factor 12 before storing (§3.2)
     const hashedPassword = await bcrypt.hash(newPassword, 12)
+    const updatedAtMs = Date.now()
+    const updatedAtIso = new Date(updatedAtMs).toISOString()
 
     // 0. Persist password hash to PostgreSQL so changes survive Vercel cold starts for staff & members
     if (process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
@@ -114,14 +117,16 @@ export async function POST(req: NextRequest) {
           body: JSON.stringify({
             passwordHash: hashedPassword,
             mustChangePassword: false,
-            updatedAt: new Date().toISOString(),
+            updatedAt: updatedAtIso,
+            updatedAtMs,
           }),
         },
         update: {
           body: JSON.stringify({
             passwordHash: hashedPassword,
             mustChangePassword: false,
-            updatedAt: new Date().toISOString(),
+            updatedAt: updatedAtIso,
+            updatedAtMs,
           }),
         },
       })
@@ -153,11 +158,13 @@ export async function POST(req: NextRequest) {
     user.must_change_password = false
     user.passwordHash = hashedPassword
 
-    // 4. Session rotation: Revoke old session and issue new clean session token
+    // 4. Session rotation: Revoke ALL active sessions for this user across every device,
+    // then issue one clean session token for the current device.
     const oldToken = req.cookies.get(SESSION_COOKIE_NAME)?.value
     if (oldToken) {
       destroyServerSession(oldToken)
     }
+    await revokeAllSessionsForUser(user.id, undefined, updatedAtMs)
     const newToken = await createServerSession(user, session.tenantId)
     const redirectUrl = getRoleDefaultRedirect(user.role.slug, user)
 

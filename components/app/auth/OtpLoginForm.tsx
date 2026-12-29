@@ -6,7 +6,7 @@ import { Phone, ArrowRight, ShieldCheck, RefreshCw } from 'lucide-react'
 import Button from '@/components/app/ui/button'
 import { useAuth } from '@/context/AuthContext'
 import { toast } from '@/components/app/ui/toast'
-import { normaliseIndianPhone } from '@/lib/auth'
+import { normaliseIndianPhone } from '@/lib/auth-client'
 
 export default function OtpLoginForm() {
   const router = useRouter()

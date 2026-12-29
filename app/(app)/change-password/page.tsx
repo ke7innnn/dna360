@@ -7,7 +7,7 @@ import { Lock, Eye, EyeOff, ShieldAlert, CheckCircle2, XCircle, ArrowRight, Shie
 import Button from '@/components/app/ui/button'
 import Input from '@/components/app/ui/input'
 import { useAuth } from '@/context/AuthContext'
-import { getRoleDefaultRedirect } from '@/lib/auth'
+import { getRoleDefaultRedirect } from '@/lib/auth-client'
 import { toast } from '@/components/app/ui/toast'
 
 export default function ChangePasswordPage() {

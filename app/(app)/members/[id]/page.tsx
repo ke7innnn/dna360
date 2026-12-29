@@ -7,7 +7,7 @@ import {
   ArrowLeft, ShieldCheck, HeartPulse, CreditCard,
   Flame, Activity, Clock, FileText, Send, Snowflake,
   RefreshCw, Building2, Dumbbell, Printer, Mail, Phone,
-  Sparkles, Check, X,
+  Sparkles, Check, X, KeyRound, Copy, MessageCircle,
 } from 'lucide-react'
 import GlassCard from '@/components/app/ui/glass-card'
 import StatCard from '@/components/app/ui/stat-card'
@@ -16,6 +16,9 @@ import { StatusPill } from '@/components/app/ui/badge'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/app/ui/tabs'
 import FreezeMemberModal from '@/components/app/members/FreezeMemberModal'
 import RenewMemberModal from '@/components/app/members/RenewMemberModal'
+import Modal from '@/components/app/ui/modal'
+import { useAuth } from '@/context/AuthContext'
+import { openExternalUrl } from '@/lib/mobile-links'
 import { getMemberById, addStaffNote } from '@/lib/members'
 import { useRealtimeSync } from '@/hooks/useRealtimeSync'
 import { formatINR } from '@/lib/gst'
@@ -31,6 +34,7 @@ import WhatsAppComposeModal from '@/components/app/whatsapp/WhatsAppComposeModal
 export default function MemberDetailPage() {
   const params = useParams()
   const router = useRouter()
+  const { user, can } = useAuth()
   const memberId = params?.id as string
 
   const [member, setMember] = useState<Member | null>(null)
@@ -41,6 +45,21 @@ export default function MemberDetailPage() {
   const [freezeModalOpen, setFreezeModalOpen] = useState(false)
   const [renewModalOpen, setRenewModalOpen] = useState(false)
   const [waModalOpen, setWaModalOpen] = useState(false)
+  const [resettingPw, setResettingPw] = useState(false)
+  const [resetTempPw, setResetTempPw] = useState<string | null>(null)
+  const [copiedResetPw, setCopiedResetPw] = useState(false)
+
+  const callerRoleSlug = (user?.role?.slug || '').toLowerCase()
+  const canResetMemberPw =
+    callerRoleSlug === 'owner' ||
+    callerRoleSlug === 'owner_admin' ||
+    callerRoleSlug === 'front_desk' ||
+    callerRoleSlug === 'sales_head' ||
+    callerRoleSlug === 'sales_consultant' ||
+    callerRoleSlug === 'fitness_consultant' ||
+    callerRoleSlug === 'supervisor' ||
+    callerRoleSlug === 'manager' ||
+    can('members.edit')
 
   const loadMember = React.useCallback(() => {
     if (!memberId) return
@@ -209,6 +228,32 @@ export default function MemberDetailPage() {
     loadMember()
   }
 
+  const handleResetMemberPassword = async () => {
+    if (!member) return
+    setResettingPw(true)
+    try {
+      const res = await fetch('/api/auth/admin-reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetUserId: member.id, targetType: 'MEMBER' }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.tempPassword) {
+        toast.error(data?.error || 'Could not reset member password.')
+        return
+      }
+      setCopiedResetPw(false)
+      setResetTempPw(data.tempPassword)
+      toast.success(`Temporary password issued for ${member.name}`, {
+        description: 'All previous sessions revoked.',
+      })
+    } catch {
+      toast.error('Network error while resetting password.')
+    } finally {
+      setResettingPw(false)
+    }
+  }
+
   return (
     <div className="space-y-8 max-w-6xl">
       <Breadcrumbs
@@ -255,6 +300,17 @@ export default function MemberDetailPage() {
           >
             WhatsApp
           </Button>
+          {canResetMemberPw && (
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={resettingPw}
+              onClick={handleResetMemberPassword}
+              icon={<KeyRound className="w-3.5 h-3.5 text-[#FBBF24]" />}
+            >
+              Reset Password
+            </Button>
+          )}
           <Button
             variant="secondary"
             size="sm"
@@ -519,6 +575,72 @@ export default function MemberDetailPage() {
           expiryDate: member.active_memberships[0]?.expiry_date || undefined,
         }}
       />
+
+      <Modal
+        open={!!resetTempPw}
+        onOpenChange={(op) => !op && setResetTempPw(null)}
+        title="Member Password Reset"
+        description="One-time password generated. Share it directly with the member — they must change it on next login."
+        size="sm"
+      >
+        {resetTempPw && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs">
+              <p className="font-semibold text-white">{member.name}</p>
+              <p className="font-mono text-[var(--muted)] mt-0.5">{member.member_code}</p>
+            </div>
+            <div className="p-4 rounded-xl bg-[#0B1224] border border-[#38BDF8]/35 text-center space-y-1.5">
+              <span className="text-[10px] uppercase tracking-wider text-[#38BDF8] font-semibold block">
+                One-Time Temporary Password
+              </span>
+              <p className="font-mono text-lg font-bold text-white tracking-wide select-all">
+                {resetTempPw}
+              </p>
+            </div>
+            <p className="text-[11px] text-[var(--ink-2)] leading-relaxed">
+              All previous app sessions for {member.name} have been signed out. This temporary password stops working once they set their new password.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="primary"
+                size="sm"
+                className="flex-1"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(resetTempPw)
+                    setCopiedResetPw(true)
+                    toast.success('Temporary password copied')
+                    setTimeout(() => setCopiedResetPw(false), 2500)
+                  } catch {
+                    toast.info(`Copy manually: ${resetTempPw}`)
+                  }
+                }}
+                icon={copiedResetPw ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              >
+                {copiedResetPw ? 'Copied!' : 'Copy'}
+              </Button>
+              {member.phone && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="flex-1"
+                  onClick={() => {
+                    const digits = member.phone.replace(/\D/g, '')
+                    const waDigits = digits.length === 10 ? `91${digits}` : digits
+                    const msg = encodeURIComponent(
+                      `Hi ${member.name}, your DNA 360 app password has been reset.\n\nLogin ID: ${member.member_code || member.email || member.phone}\nTemporary Password: ${resetTempPw}\n\nPlease sign in at https://dna360.in/login and set your new personal password.`
+                    )
+                    openExternalUrl(`https://wa.me/${waDigits}?text=${msg}`)
+                  }}
+                  icon={<MessageCircle className="w-3.5 h-3.5 text-[#25D366]" />}
+                >
+                  Send WhatsApp
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   )
 }

@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils'
 import { useSidebar } from './Sidebar'
 import { getInitials } from '@/lib/utils'
 import { useAuth } from '@/context/AuthContext'
-import { getRoleDefaultRedirect } from '@/lib/auth'
+import { getRoleDefaultRedirect } from '@/lib/auth-client'
 import {
   getInAppNotifications,
   getUnreadCount,

@@ -8,6 +8,7 @@ import {
   Users,
   Dumbbell,
   ArrowRight,
+  ArrowLeft,
   Sparkles,
   Check,
   ShieldCheck,
@@ -74,7 +75,17 @@ export default function MemberOnboardingForkPage() {
   }
 
   return (
-    <div className="min-h-[70vh] flex items-center justify-center p-4 pb-28">
+    <div className="min-h-[70dvh] flex flex-col items-center justify-center p-4 pb-28">
+      <div className="max-w-md w-full mb-3 flex items-center">
+        <button
+          type="button"
+          onClick={() => router.push('/m')}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-2)] hover:text-white cursor-pointer py-1"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Back to Home</span>
+        </button>
+      </div>
       <Card className="max-w-md w-full p-6 sm:p-8 border-[rgba(59,130,246,0.3)] shadow-2xl space-y-6">
         <div className="text-center space-y-1.5">
           <span className="text-[11px] font-mono uppercase tracking-widest text-[#60A5FA] font-semibold">

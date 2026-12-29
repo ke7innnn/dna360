@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getServerSession, SESSION_COOKIE_NAME } from '@/lib/server-auth'
-import { requireCapability, SEEDED_USERS, CLUB_ID_POWAI } from '@/lib/auth'
+import { requireCapability, getProductionBiometricStaff, SEEDED_USERS, CLUB_ID_POWAI } from '@/lib/auth'
 import { ROLE_CAPS } from '@/config/permissions'
 import { memorySessions } from '@/lib/session-store'
 import crypto from 'crypto'
@@ -174,6 +174,48 @@ export async function GET(req: NextRequest) {
       } catch {
         // fallback if auth_sessions table unavailable in local test env
       }
+    }
+
+    const callerRoleSlug = (session.user.role?.slug || '').toLowerCase()
+    const canViewStaffRoster =
+      callerRoleSlug === 'owner' ||
+      callerRoleSlug === 'owner_admin' ||
+      callerRoleSlug === 'hr_head' ||
+      requireCapability(session.user, 'staff.manage')
+    if ((scope === 'all' || scope === 'staff') && canViewStaffRoster) {
+      const customPwUserIds = new Set<string>()
+      if (process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
+        try {
+          const credRows = await prisma.coachNote.findMany({
+            where: { authorId: 'AUTH_CREDENTIAL' },
+            select: { memberId: true },
+          })
+          for (const row of credRows) {
+            if (row.memberId) customPwUserIds.add(row.memberId)
+          }
+        } catch {
+          // ignore lookup failure
+        }
+      }
+
+      result.staff = getProductionBiometricStaff().map((s) => ({
+        id: s.id,
+        srNo: s.srNo,
+        name: s.name,
+        designation: s.designation,
+        employeeCode: s.employeeCode,
+        biometricPin: s.biometricPin,
+        pfNumber: s.pfNumber || null,
+        requires_login: Boolean(s.requires_login),
+        status: s.status,
+        email: s.email || null,
+        role: {
+          id: s.role.id,
+          name: s.role.name,
+          slug: s.role.slug,
+        },
+        hasCustomPassword: customPwUserIds.has(s.id),
+      }))
     }
 
     return NextResponse.json(result)

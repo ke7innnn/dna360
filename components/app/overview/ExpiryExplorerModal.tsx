@@ -21,6 +21,7 @@ import { getStoredMembers } from '@/lib/members'
 import { formatINR } from '@/lib/gst'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/app/ui/toast'
+import { openExternalUrl } from '@/lib/mobile-links'
 import type { Member } from '@/types/member'
 
 export type ExpiryFilterPeriod = 'today' | 'specific_date' | 'month' | 'range'
@@ -121,7 +122,7 @@ export default function ExpiryExplorerModal({
     const msg = encodeURIComponent(
       `Hello ${item.name}, greetings from DNA 360 Gym & Wellness! Your ${item.planName} expires on ${item.expiryDate}. To continue your seamless workout streak and lock in current foundation rates, your renewal amount is ${formatINR(item.renewalAmountMinor)}. Please reply here or visit the front desk to confirm your renewal!`
     )
-    window.open(`https://wa.me/${cleanPhone}?text=${msg}`, '_blank')
+    openExternalUrl(`https://wa.me/${cleanPhone}?text=${msg}`)
     toast.success(`WhatsApp renewal notice opened for ${item.name}`)
   }
 

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { getTrainerContactForMember } from '@/lib/trainers'
+import { openExternalUrl } from '@/lib/mobile-links'
 
 interface TabItem {
   id: string
@@ -70,8 +71,13 @@ export default function MemberBottomTabs({
     }
   }, [sideMenuOpen])
 
-  // Hide the global navigation bar during an active focused workout session (rendered AFTER all hooks)
-  if (pathname === '/m/session' || pathname.startsWith('/m/session')) {
+  // Hide the global navigation bar during an active focused workout session or onboarding fork
+  if (
+    pathname === '/m/session' ||
+    pathname.startsWith('/m/session/') ||
+    pathname === '/m/onboarding' ||
+    pathname.startsWith('/m/onboarding/')
+  ) {
     return null
   }
 
@@ -149,7 +155,7 @@ export default function MemberBottomTabs({
         const msg = encodeURIComponent(
           `Hi ${trainerName || 'DNA 360 Coaching Desk'}, checking in${memberCode ? ` (${memberCode})` : ''} from DNA 360.`
         )
-        window.open(`https://wa.me/${digits}?text=${msg}`, '_blank', 'noopener,noreferrer')
+        openExternalUrl(`https://wa.me/${digits}?text=${msg}`)
       },
     },
   ]

@@ -14,7 +14,7 @@ import { cn, getInitials } from '@/lib/utils'
 import type { NavItem, RoleName } from '@/types'
 import { ALL_NAV_GROUPS, type AppNavItem, type AppNavGroup } from '@/config/navigation'
 import { useAuth } from '@/context/AuthContext'
-import { getRoleDefaultRedirect } from '@/lib/auth'
+import { getRoleDefaultRedirect } from '@/lib/auth-client'
 
 // ─── Icon Map ───
 const iconMap: Record<string, LucideIcon> = {

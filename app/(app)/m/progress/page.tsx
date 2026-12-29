@@ -17,6 +17,7 @@ import { toast } from '@/components/app/ui/toast'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/context/AuthContext'
 import { useMemberPortalSync } from '@/hooks/useMemberPortalSync'
+import { downloadOrShareFile } from '@/lib/mobile-links'
 
 interface PrRecord {
   exerciseId: string
@@ -150,11 +151,22 @@ export default function MemberProgressPage() {
     }
   }
 
-  const handleExportData = (format: 'csv' | 'json') => {
-    window.location.href = `/api/training/export?format=${format}`
-    toast.success(`Exporting fitness telemetry in ${format.toUpperCase()}`, {
-      description: 'DPDP-compliant biometric export ready.',
-    })
+  const handleExportData = async (format: 'csv' | 'json') => {
+    const filename = `dna360-training-export.${format}`
+    const mimeType = format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json'
+    const result = await downloadOrShareFile(`/api/training/export?format=${format}`, filename, mimeType)
+    if (!result.ok) {
+      toast.error(result.error || `Could not export ${format.toUpperCase()} data right now.`)
+      return
+    }
+    if (!result.cancelled) {
+      toast.success(
+        result.shared
+          ? `Shared ${format.toUpperCase()} fitness export`
+          : `Exported fitness telemetry in ${format.toUpperCase()}`,
+        { description: 'DPDP-compliant biometric export ready.' }
+      )
+    }
   }
 
   return (
@@ -615,7 +627,7 @@ export default function MemberProgressPage() {
       {/* Log Metric Modal */}
       <AnimatePresence>
         {metricModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}

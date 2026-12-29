@@ -20,6 +20,7 @@ import { cn } from '@/lib/utils'
 import { getStoredMembers } from '@/lib/members'
 import { getStoredPTSessions } from '@/lib/trainers'
 import { useRealtimeSync } from '@/hooks/useRealtimeSync'
+import { openExternalUrl } from '@/lib/mobile-links'
 
 /** Real programme progress from package activation/expiry dates. */
 function weekProgress(start?: string | null, end?: string | null) {
@@ -37,7 +38,7 @@ function openClientWhatsApp(phone: string, name: string, trainerName?: string) {
   const digits = (phone || '').replace(/\D/g, '')
   if (!digits) return
   const text = encodeURIComponent('Hi ' + name.split(' ')[0] + ', this is ' + (trainerName || 'your trainer') + ' from DNA 360.')
-  window.open('https://wa.me/' + (digits.length === 10 ? '91' + digits : digits) + '?text=' + text, '_blank', 'noopener')
+  openExternalUrl('https://wa.me/' + (digits.length === 10 ? '91' + digits : digits) + '?text=' + text)
 }
 
 // ─── Real Member Client Roster (§6) ───

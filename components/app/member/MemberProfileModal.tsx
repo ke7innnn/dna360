@@ -49,14 +49,8 @@ export default function MemberProfileModal({
   if (!isOpen) return null
 
   const handleSignOut = async () => {
-    try {
-      await logout()
-      toast.success('Signed out successfully')
-      onClose()
-      router.push('/login')
-    } catch {
-      router.push('/login')
-    }
+    onClose()
+    await logout()
   }
 
   const handleDeleteAccount = async () => {
@@ -103,11 +97,11 @@ export default function MemberProfileModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in"
+      className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in"
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-md bg-[#0C1324] border border-[rgba(56,189,248,0.22)] rounded-3xl p-6 text-[#F5F2F4] shadow-[0_24px_64px_rgba(0,0,0,0.85)] max-h-[90vh] overflow-y-auto"
+        className="relative w-full max-w-md bg-[#0C1324] border border-[rgba(56,189,248,0.22)] rounded-3xl p-6 pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] text-[#F5F2F4] shadow-[0_24px_64px_rgba(0,0,0,0.85)] max-h-[90dvh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header Close */}

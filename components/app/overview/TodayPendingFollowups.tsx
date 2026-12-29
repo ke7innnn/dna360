@@ -23,6 +23,7 @@ import { getTodayBookings, getWhatsAppBookingLink, updateBookingStatus } from '@
 import { BOOKING_SERVICES, type Booking, type BookingStatus } from '@/types/booking'
 import { formatINR } from '@/lib/gst'
 import { cn } from '@/lib/utils'
+import { openExternalUrl } from '@/lib/mobile-links'
 import { toast } from '@/components/app/ui/toast'
 import Link from 'next/link'
 
@@ -94,7 +95,7 @@ export default function TodayPendingFollowups({
     const msg = encodeURIComponent(
       `Hello ${r.name}, warm greetings from DNA 360 Gym & Wellness! Your ${r.planName} is due for renewal today (${r.expiryDate}). We have reserved your preferred training slots. To renew today at your current rate (${formatINR(r.amountMinor)}), please reply here or visit the front desk!`
     )
-    window.open(`https://wa.me/${cleanPhone}?text=${msg}`, '_blank')
+    openExternalUrl(`https://wa.me/${cleanPhone}?text=${msg}`)
     if (!contactedMemberIds.includes(r.memberId)) {
       setContactedMemberIds([...contactedMemberIds, r.memberId])
     }
@@ -106,7 +107,7 @@ export default function TodayPendingFollowups({
     const msg = encodeURIComponent(
       `Hi ${lead.name}, thanks for reaching out to DNA 360 Gym & Wellness! We noticed you are interested in ${lead.goal || 'fitness training'}. Would you like to drop by today for a tour of our studio and an initial fitness consultation?`
     )
-    window.open(`https://wa.me/${cleanPhone}?text=${msg}`, '_blank')
+    openExternalUrl(`https://wa.me/${cleanPhone}?text=${msg}`)
     toast.success(`WhatsApp chat opened for ${lead.name}`)
   }
 

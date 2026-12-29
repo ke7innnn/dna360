@@ -1,7 +1,8 @@
 'use client'
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react'
-import { Calendar, AlertCircle } from 'lucide-react'
+import Link from 'next/link'
+import { Calendar, AlertCircle, ChevronLeft } from 'lucide-react'
 import { toast } from '@/components/app/ui/toast'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/context/AuthContext'
@@ -253,9 +254,18 @@ export default function MemberClassesPage() {
     <div className="w-full max-w-5xl mx-auto pt-1 pb-28 px-4 select-none">
       {/* Header */}
       <div className="member-hdr flex items-center justify-between gap-3">
-        <div>
-          <p className="hi">Book a</p>
-          <h1 className="nm text-2xl sm:text-3xl text-white">Class</h1>
+        <div className="flex items-center gap-3 min-w-0">
+          <Link
+            href="/m"
+            className="w-9 h-9 rounded-full bg-[#111726]/90 border border-white/[0.10] flex items-center justify-center text-white hover:border-[#38BDF8] transition-colors shrink-0"
+            aria-label="Back to Member Home"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </Link>
+          <div className="min-w-0">
+            <p className="hi">Book a</p>
+            <h1 className="nm text-2xl sm:text-3xl text-white">Class</h1>
+          </div>
         </div>
         <div className="member-icbtn shrink-0" title="Live Schedule">
           <Calendar className="w-[18px] h-[18px] stroke-current" />

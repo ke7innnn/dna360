@@ -17,7 +17,7 @@ import {
   type ActionQueueItem,
   type ActionQueueStatus,
 } from '@/lib/action-queue'
-import { maskPhoneNumber } from '@/lib/auth'
+import { maskPhoneNumber } from '@/lib/auth-client'
 import { useAuth } from '@/context/AuthContext'
 import { toast } from '@/components/app/ui/toast'
 

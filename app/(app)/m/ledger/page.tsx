@@ -17,6 +17,7 @@ import {
 import { useAuth } from '@/context/AuthContext'
 import { useMemberPortalSync } from '@/hooks/useMemberPortalSync'
 import { getTrainerContactForMember } from '@/lib/trainers'
+import { openExternalUrl } from '@/lib/mobile-links'
 import type { PTSessionLog } from '@/types/trainer'
 
 export default function MemberPTLedgerPage() {
@@ -95,7 +96,7 @@ export default function MemberPTLedgerPage() {
     const msg = encodeURIComponent(
       `Hi Coach ${contact?.name || trainerName}, this is ${profile?.memberName || user?.name || 'Member'} (${profile?.memberCode || ''}) from DNA 360.`
     )
-    window.open(`https://wa.me/${digits}?text=${msg}`, '_blank', 'noopener,noreferrer')
+    openExternalUrl(`https://wa.me/${digits}?text=${msg}`)
   }
 
   const ptPlan = profile?.activePlans?.find(

@@ -1,6 +1,7 @@
 'use client'
 
 import React, { useState, useEffect } from 'react'
+import { usePathname } from 'next/navigation'
 import MemberBottomTabs from '@/components/app/member/MemberBottomTabs'
 import MemberTopNav from '@/components/app/member/MemberTopNav'
 import MemberQrModal from '@/components/app/member/MemberQrModal'
@@ -15,6 +16,8 @@ export default function MemberTrainingLayout({
 }: {
   children: React.ReactNode
 }) {
+  const pathname = usePathname()
+  const isSessionRoute = Boolean(pathname?.startsWith('/m/session'))
   const { user } = useAuth()
   const { profile, refresh } = useMemberPortalSync()
   const [qrModalOpen, setQrModalOpen] = useState(false)
@@ -76,7 +79,11 @@ export default function MemberTrainingLayout({
       />
 
       {/* Main Screen Content - Responsive Mobile-to-Desktop Container (no z-index trap!) */}
-      <main className="flex-1 relative w-full max-w-lg md:max-w-4xl lg:max-w-5xl mx-auto pt-[env(safe-area-inset-top,0px)] md:pt-0">
+      <main
+        className={`flex-1 relative w-full max-w-lg md:max-w-4xl lg:max-w-5xl mx-auto ${
+          isSessionRoute ? '' : 'pt-[env(safe-area-inset-top,0px)] md:pt-0'
+        }`}
+      >
         {children}
       </main>
 

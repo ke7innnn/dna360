@@ -1,24 +1,39 @@
 'use client'
 
-import React, { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect, useCallback } from 'react'
 import Link from 'next/link'
 import { motion } from 'framer-motion'
 import {
   Shield, Plus, ArrowLeft, Trash2, KeyRound,
   CheckCircle, AlertCircle, Info, Sparkles, Lock,
-  Search, Download, RefreshCw, Users,
+  Search, Download, RefreshCw, Users, Copy, Check,
 } from 'lucide-react'
 import Card from '@/components/app/ui/glass-card'
 import Button from '@/components/app/ui/button'
 import Badge, { StatusPill } from '@/components/app/ui/badge'
 import PageHeader from '@/components/app/ui/PageHeader'
+import Modal from '@/components/app/ui/modal'
 import PermissionMatrix from '@/components/app/settings/PermissionMatrix'
 import RoleModal from '@/components/app/settings/RoleModal'
 import { ConfirmDialog } from '@/components/app/ui/confirm-dialog'
 import { useAuth } from '@/context/AuthContext'
-import { getProductionBiometricStaff } from '@/lib/auth'
 import { toast } from '@/components/app/ui/toast'
 import type { RoleDefinition } from '@/types/auth'
+
+interface RosterStaffRow {
+  id: string
+  srNo?: number
+  name: string
+  designation?: string
+  employeeCode?: string
+  biometricPin?: string
+  pfNumber?: string | null
+  requires_login: boolean
+  status: string
+  email?: string | null
+  role: { id: string; name: string; slug: string }
+  hasCustomPassword?: boolean
+}
 
 import Breadcrumbs from '@/components/app/ui/Breadcrumbs'
 
@@ -29,14 +44,95 @@ export default function RolesSettingsPage() {
   const [staffQuery, setStaffQuery] = useState('')
   const [staffAccessFilter, setStaffAccessFilter] = useState<'all' | 'login' | 'biometric'>('all')
   const [syncingStaff, setSyncingStaff] = useState(false)
+  const [productionStaff, setProductionStaff] = useState<RosterStaffRow[]>([])
+  const [loadingStaff, setLoadingStaff] = useState(true)
+  const [resettingStaffId, setResettingStaffId] = useState<string | null>(null)
+  const [resetResult, setResetResult] = useState<{
+    targetName: string
+    targetCode: string
+    targetEmail: string | null
+    tempPassword: string
+  } | null>(null)
+  const [copiedTemp, setCopiedTemp] = useState(false)
 
   const roleSlug = (user?.role?.slug || '').toLowerCase()
   const isOwner = roleSlug === 'owner' || roleSlug === 'owner_admin' || can('roles.assign')
-  const canSyncBiometrics = isOwner || roleSlug === 'hr_head' || can('staff.manage')
+  const isHrHead = roleSlug === 'hr_head'
+  const canSyncBiometrics = isOwner || isHrHead || can('staff.manage')
 
-  const productionStaff = useMemo(() => getProductionBiometricStaff(), [])
+  const loadStaffRoster = useCallback(async () => {
+    try {
+      const res = await fetch('/api/settings?scope=staff', { cache: 'no-store' })
+      if (res.ok) {
+        const data = await res.json()
+        if (Array.isArray(data?.staff)) {
+          setProductionStaff(data.staff)
+        }
+      }
+    } catch {
+      // ignore transient offline error
+    } finally {
+      setLoadingStaff(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    loadStaffRoster()
+  }, [loadStaffRoster])
+
   const loginCount = useMemo(() => productionStaff.filter((s) => s.requires_login).length, [productionStaff])
   const pendingPfCount = useMemo(() => productionStaff.filter((s) => !s.pfNumber).length, [productionStaff])
+
+  const canResetStaffRow = (row: RosterStaffRow) => {
+    if (!row.requires_login || row.status !== 'active' || row.id === user?.id) return false
+    const targetSlug = (row.role?.slug || '').toLowerCase()
+    if (isOwner) return true
+    if (isHrHead && targetSlug !== 'owner' && targetSlug !== 'owner_admin') return true
+    return false
+  }
+
+  const handleResetStaffPassword = async (row: RosterStaffRow) => {
+    setResettingStaffId(row.id)
+    try {
+      const res = await fetch('/api/auth/admin-reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetUserId: row.id, targetType: 'STAFF' }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.tempPassword) {
+        toast.error(data?.error || 'Could not reset employee password.')
+        return
+      }
+      setCopiedTemp(false)
+      setResetResult({
+        targetName: data.targetName || row.name,
+        targetCode: data.targetCode || row.employeeCode || row.id,
+        targetEmail: data.targetEmail || row.email || null,
+        tempPassword: data.tempPassword,
+      })
+      toast.success(`Password reset issued for ${row.name}`, {
+        description: 'All previous sessions revoked. Temporary password shown once.',
+      })
+      loadStaffRoster()
+    } catch {
+      toast.error('Network error resetting staff password.')
+    } finally {
+      setResettingStaffId(null)
+    }
+  }
+
+  const handleCopyTempPassword = async () => {
+    if (!resetResult?.tempPassword) return
+    try {
+      await navigator.clipboard.writeText(resetResult.tempPassword)
+      setCopiedTemp(true)
+      toast.success('Temporary password copied')
+      setTimeout(() => setCopiedTemp(false), 2500)
+    } catch {
+      toast.info(`Copy manually: ${resetResult.tempPassword}`)
+    }
+  }
 
   const filteredStaff = useMemo(() => {
     const q = staffQuery.trim().toLowerCase()
@@ -237,10 +333,23 @@ export default function RolesSettingsPage() {
                 <th className="py-2.5 px-3 font-data text-[10px] uppercase tracking-wider text-[var(--muted)]">Emp Code / eSSL PIN</th>
                 <th className="py-2.5 px-3 font-data text-[10px] uppercase tracking-wider text-[var(--muted)]">PF No (UAN)</th>
                 <th className="py-2.5 px-3 font-data text-[10px] uppercase tracking-wider text-[var(--muted)]">Role &amp; Access</th>
+                <th className="py-2.5 px-3 font-data text-[10px] uppercase tracking-wider text-[var(--muted)] text-right">Security</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--line)]">
-              {filteredStaff.map((s) => (
+              {loadingStaff && filteredStaff.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-xs text-[var(--muted)]">
+                    Loading employee roster...
+                  </td>
+                </tr>
+              ) : filteredStaff.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-xs text-[var(--muted)]">
+                    No employees match your filter.
+                  </td>
+                </tr>
+              ) : filteredStaff.map((s) => (
                 <tr key={s.id} className="hover:bg-white/[0.02] transition-colors">
                   <td className="py-2.5 px-3 font-mono text-[11px] text-[var(--muted)]">{s.srNo}</td>
                   <td className="py-2.5 px-3 font-semibold text-[var(--ink)]">{s.name}</td>
@@ -265,6 +374,25 @@ export default function RolesSettingsPage() {
                       </div>
                     ) : (
                       <Badge status="neutral" size="sm">Biometric Only</Badge>
+                    )}
+                  </td>
+                  <td className="py-2.5 px-3 text-right">
+                    {canResetStaffRow(s) ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        loading={resettingStaffId === s.id}
+                        onClick={() => handleResetStaffPassword(s)}
+                        icon={<KeyRound className="w-3 h-3 text-[#38BDF8]" />}
+                      >
+                        Reset Password
+                      </Button>
+                    ) : s.requires_login ? (
+                      <span className="text-[10.5px] text-[var(--muted)]">
+                        {s.hasCustomPassword ? 'Custom PW' : 'Temp PW'}
+                      </span>
+                    ) : (
+                      <span className="text-[10.5px] text-[var(--muted)]">—</span>
                     )}
                   </td>
                 </tr>
@@ -331,6 +459,59 @@ export default function RolesSettingsPage() {
         variant="danger"
         onConfirm={handleDeleteRole}
       />
+
+      {/* One-Time Temporary Password Modal */}
+      <Modal
+        open={!!resetResult}
+        onOpenChange={(op) => !op && setResetResult(null)}
+        title="Temporary Password Issued"
+        description="Share this one-time password securely. It will not be shown again."
+        size="sm"
+      >
+        {resetResult && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 space-y-1 text-xs">
+              <p className="font-semibold text-white">{resetResult.targetName}</p>
+              <p className="font-mono text-[var(--muted)]">
+                {resetResult.targetCode}
+                {resetResult.targetEmail ? ` · ${resetResult.targetEmail}` : ''}
+              </p>
+            </div>
+
+            <div className="p-4 rounded-xl bg-[#0B1224] border border-[#38BDF8]/35 text-center space-y-2">
+              <span className="text-[10px] uppercase tracking-wider text-[#38BDF8] font-semibold block">
+                One-Time Temporary Password
+              </span>
+              <p className="font-mono text-lg font-bold text-white tracking-wide select-all">
+                {resetResult.tempPassword}
+              </p>
+            </div>
+
+            <p className="text-[11px] text-[var(--ink-2)] leading-relaxed">
+              All previous sessions for this employee have been immediately signed out. They will be forced to set a private strong password upon next login.
+            </p>
+
+            <div className="flex items-center gap-2">
+              <Button
+                variant="primary"
+                size="sm"
+                className="flex-1"
+                onClick={handleCopyTempPassword}
+                icon={copiedTemp ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              >
+                {copiedTemp ? 'Copied!' : 'Copy Password'}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setResetResult(null)}
+              >
+                Done
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   )
 }

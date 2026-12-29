@@ -37,6 +37,11 @@ import { GET as exportGstr1Api } from '../app/api/billing/export-gstr1/route'
 import { POST as revealPhoneApi } from '../app/api/members/[id]/reveal-phone/route'
 import { POST as loginApi } from '../app/api/auth/login/route'
 import { POST as changePasswordApi } from '../app/api/auth/change-password/route'
+import { POST as resetPasswordApi } from '../app/api/auth/reset-password/route'
+import { POST as adminResetPasswordApi } from '../app/api/auth/admin-reset-password/route'
+import { generateAndStoreOtp, _clearOtpStoreForTests } from '../lib/auth-otp'
+import fs from 'fs'
+import path from 'path'
 import crypto from 'crypto'
 import { findUserById } from '../lib/server-auth'
 import { POST as whatsappSendApi } from '../app/api/whatsapp/send/route'
@@ -744,6 +749,219 @@ async function runTests() {
       csp.includes("form-action 'self'") &&
       csp.includes("base-uri 'self'"),
     "Critical defense directives frame-ancestors 'none', form-action 'self', base-uri 'self' are preserved"
+  )
+
+  // ─── Section 15: Password Management, Lockout Enforcement, OTP Reset & Admin Reset ───
+  console.log('\n--- 15. Password Lifecycle, Session Revocation, OTP & Admin Reset ---')
+
+  // 15a: Brute-force lockout rejects even the VALID password during lockout window
+  resetLoginAttempts('swapnil.hr@dna360.in')
+  for (let i = 0; i < 5; i++) {
+    await loginApi(
+      new NextRequest('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ identifier: 'swapnil.hr@dna360.in', password: 'WrongPassword!1' }),
+      })
+    )
+  }
+  const validWhileLockedRes = await loginApi(
+    new NextRequest('http://localhost:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ identifier: 'swapnil.hr@dna360.in', password: SEEDED_DEFAULT_TEMP_PASSWORD }),
+    })
+  )
+  assert(
+    validWhileLockedRes.status === 429,
+    'Locked account rejects even the valid password with HTTP 429 during lockout window'
+  )
+  resetLoginAttempts('swapnil.hr@dna360.in')
+
+  // 15b: Imported Member logging in with <FirstName>@123 is forced to change password
+  const memLoginId = memberUser.email || memberUser.phone
+  const memFirstWord = (memberUser.name || 'User').trim().split(/\s+/)[0]
+  const memInitPass = `${memFirstWord.charAt(0).toUpperCase()}${memFirstWord.slice(1).toLowerCase()}@123`
+  resetLoginAttempts(memLoginId.toLowerCase())
+  const memInitRes = await loginApi(
+    new NextRequest('http://localhost:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ identifier: memLoginId, password: memInitPass }),
+    })
+  )
+  const memInitData = await memInitRes.json()
+  assert(
+    memInitRes.status === 200 &&
+      memInitData.must_change_password === true &&
+      memInitData.redirectUrl === '/change-password',
+    'Imported member initial <FirstName>@123 login enforces must_change_password: true -> /change-password'
+  )
+
+  // 15c: Changing password immediately revokes ALL other active sessions for that user
+  const staffTarget = SEEDED_USERS.find((u) => u.email === 'monica.sales@dna360.in')!
+  const staffOriginalHash = staffTarget.passwordHash
+  const staffOriginalMustChange = staffTarget.must_change_password
+  const staffSessionDeviceA = await createServerSession(staffTarget)
+  const staffSessionDeviceB = await createServerSession(staffTarget)
+  const changeRes = await changePasswordApi(
+    new NextRequest('http://localhost:3000/api/auth/change-password', {
+      method: 'POST',
+      headers: {
+        cookie: `${SESSION_COOKIE_NAME}=${staffSessionDeviceA}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        currentPassword: SEEDED_DEFAULT_TEMP_PASSWORD,
+        newPassword: 'Monica#NewStrong2027!',
+        confirmPassword: 'Monica#NewStrong2027!',
+      }),
+    })
+  )
+  const deviceBPostChangeRes = await middleware(
+    new NextRequest('http://localhost:3000/overview', {
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${staffSessionDeviceB}` },
+    })
+  )
+  const deviceBStatus = deviceBPostChangeRes.status
+  assert(
+    changeRes.status === 200 && deviceBStatus === 307 && Boolean(deviceBPostChangeRes.headers.get('location')?.includes('/login')),
+    'Changing password immediately invalidates other active device sessions (redirected to /login)'
+  )
+
+  // 15d: WhatsApp OTP Reset Password flow (wrong OTP -> 400, valid OTP -> 200 + revokes session, replay -> 400)
+  _clearOtpStoreForTests()
+  const otpSessionBefore = await createServerSession(staffTarget)
+  const { otp: generatedOtp } = await generateAndStoreOtp({ id: staffTarget.id })
+  assert(Boolean(generatedOtp && /^\d{6}$/.test(generatedOtp)), 'generateAndStoreOtp produces a 6-digit OTP')
+
+  const wrongOtpRes = await resetPasswordApi(
+    new NextRequest('http://localhost:3000/api/auth/reset-password', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        identifier: staffTarget.email,
+        otp: generatedOtp === '111111' ? '222222' : '111111',
+        newPassword: 'Monica#OtpReset2027!',
+        confirmPassword: 'Monica#OtpReset2027!',
+      }),
+    })
+  )
+  assert(wrongOtpRes.status === 400, 'POST /api/auth/reset-password rejects wrong OTP with HTTP 400')
+
+  const validOtpRes = await resetPasswordApi(
+    new NextRequest('http://localhost:3000/api/auth/reset-password', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        identifier: staffTarget.email,
+        otp: generatedOtp,
+        newPassword: 'Monica#OtpReset2027!',
+        confirmPassword: 'Monica#OtpReset2027!',
+      }),
+    })
+  )
+  const postOtpApiRes = await middleware(
+    new NextRequest('http://localhost:3000/api/members', {
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${otpSessionBefore}` },
+    })
+  )
+  assert(
+    validOtpRes.status === 200 && postOtpApiRes.status === 401,
+    'Valid OTP resets password and immediately revokes existing session (HTTP 401)'
+  )
+
+  const replayOtpRes = await resetPasswordApi(
+    new NextRequest('http://localhost:3000/api/auth/reset-password', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        identifier: staffTarget.email,
+        otp: generatedOtp,
+        newPassword: 'Monica#ReplayReset2027!',
+        confirmPassword: 'Monica#ReplayReset2027!',
+      }),
+    })
+  )
+  assert(replayOtpRes.status === 400, 'Replaying a consumed OTP is blocked with HTTP 400')
+
+  // 15e: Admin Reset Password hierarchy checks
+  const frontDeskUser = SEEDED_USERS.find((u) => u.email === 'frontdesk@dna360.in')!
+  const frontDeskToken = await createServerSession({ ...frontDeskUser, must_change_password: false })
+  const freshOwnerToken = await createServerSession({ ...ownerUser, must_change_password: false })
+
+  const memberAdminResetRes = await adminResetPasswordApi(
+    new NextRequest('http://localhost:3000/api/auth/admin-reset-password', {
+      method: 'POST',
+      headers: {
+        cookie: `${SESSION_COOKIE_NAME}=${memberToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ targetUserId: staffTarget.id, targetType: 'STAFF' }),
+    })
+  )
+  assert(memberAdminResetRes.status === 403, 'Member calling admin-reset-password receives HTTP 403')
+
+  const fdStaffResetRes = await adminResetPasswordApi(
+    new NextRequest('http://localhost:3000/api/auth/admin-reset-password', {
+      method: 'POST',
+      headers: {
+        cookie: `${SESSION_COOKIE_NAME}=${frontDeskToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ targetUserId: staffTarget.id, targetType: 'STAFF' }),
+    })
+  )
+  assert(fdStaffResetRes.status === 403, 'Front Desk cannot reset a staff password (HTTP 403)')
+
+  const fdMemberResetRes = await adminResetPasswordApi(
+    new NextRequest('http://localhost:3000/api/auth/admin-reset-password', {
+      method: 'POST',
+      headers: {
+        cookie: `${SESSION_COOKIE_NAME}=${frontDeskToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ targetUserId: memberUser.id, targetType: 'MEMBER' }),
+    })
+  )
+  const fdMemberResetData = await fdMemberResetRes.json()
+  assert(
+    fdMemberResetRes.status === 200 &&
+      Boolean(fdMemberResetData.tempPassword) &&
+      fdMemberResetData.mustChangePassword === true,
+    'Front Desk can reset a member password with unique temporary password & mustChangePassword: true'
+  )
+
+  const preOwnerResetSession = await createServerSession(staffTarget)
+  const ownerStaffResetRes = await adminResetPasswordApi(
+    new NextRequest('http://localhost:3000/api/auth/admin-reset-password', {
+      method: 'POST',
+      headers: {
+        cookie: `${SESSION_COOKIE_NAME}=${freshOwnerToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ targetUserId: staffTarget.id, targetType: 'STAFF' }),
+    })
+  )
+  const postOwnerResetApiRes = await middleware(
+    new NextRequest('http://localhost:3000/api/members', {
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${preOwnerResetSession}` },
+    })
+  )
+  assert(
+    ownerStaffResetRes.status === 200 && postOwnerResetApiRes.status === 401,
+    'Owner resets staff password and immediately revokes target existing session'
+  )
+
+  // Restore in-memory staff test user state
+  staffTarget.passwordHash = staffOriginalHash
+  staffTarget.must_change_password = staffOriginalMustChange
+
+  // 15f: Client bundle hygiene — AuthContext must not import temp passwords or staff roster
+  const authCtxSrc = fs.readFileSync(path.join(process.cwd(), 'context/AuthContext.tsx'), 'utf-8')
+  assert(
+    !authCtxSrc.includes('SEEDED_DEFAULT_TEMP_PASSWORD') && !authCtxSrc.includes('SEEDED_USERS'),
+    'AuthContext.tsx does not import SEEDED_DEFAULT_TEMP_PASSWORD or SEEDED_USERS into client bundle'
   )
 
   console.log('\n============================================================')

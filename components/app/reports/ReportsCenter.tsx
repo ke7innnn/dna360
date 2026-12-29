@@ -23,6 +23,7 @@ import { getStoredInvoices } from '@/lib/billing'
 import { getStoredMembers } from '@/lib/members'
 import { SEEDED_TRAINERS } from '@/lib/trainers'
 import { getPendingConfig } from '@/lib/settings'
+import { openExternalUrl } from '@/lib/mobile-links'
 import { formatINR } from '@/lib/gst'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/app/ui/toast'
@@ -313,7 +314,7 @@ export default function ReportsCenter({
     const msg = encodeURIComponent(
       `Hello ${name}, warm greetings from DNA 360 Gym & Wellness! Your ${plan} is due for renewal on ${expDate}. Your renewal tariff is ${formatINR(amountMinor)}. Please connect with front desk or reply here to confirm your slot.`
     )
-    window.open(`https://wa.me/${cleanPhone}?text=${msg}`, '_blank')
+    openExternalUrl(`https://wa.me/${cleanPhone}?text=${msg}`)
   }
 
   return (

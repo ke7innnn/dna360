@@ -8,7 +8,7 @@ import {
   Shield, FileText, UserCheck, X, Zap,
 } from 'lucide-react'
 import { getStoredMembers } from '@/lib/members'
-import { maskPhoneNumber } from '@/lib/auth'
+import { maskPhoneNumber } from '@/lib/auth-client'
 import { useAuth } from '@/context/AuthContext'
 import type { Member } from '@/types/member'
 

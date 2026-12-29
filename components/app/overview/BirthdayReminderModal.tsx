@@ -16,6 +16,7 @@ import { Button } from '@/components/app/ui/button'
 import { getStoredMembers } from '@/lib/members'
 import { getInitials } from '@/lib/utils'
 import { toast } from '@/components/app/ui/toast'
+import { openExternalUrl } from '@/lib/mobile-links'
 
 export interface BirthdayMember {
   id: string
@@ -111,7 +112,7 @@ export default function BirthdayReminderModal({
     const msg = encodeURIComponent(
       `🎂 Happy Birthday ${member.name}! 🎉 The entire team at DNA 360 Gym & Wellness wishes you a phenomenal year filled with peak health and vitality! Please enjoy a complimentary post-workout protein shake or guest day pass on us next time you step onto the floor. Have an extraordinary day!`
     )
-    window.open(`https://wa.me/${cleanPhone}?text=${msg}`, '_blank')
+    openExternalUrl(`https://wa.me/${cleanPhone}?text=${msg}`)
     toast.success(`Birthday greeting dispatched for ${member.name}!`)
   }
 

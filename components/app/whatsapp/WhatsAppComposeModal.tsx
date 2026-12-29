@@ -15,7 +15,7 @@ import {
   type WhatsAppTemplate,
   type WhatsAppCategory,
 } from '@/lib/whatsapp'
-import { maskPhoneNumber } from '@/lib/auth'
+import { maskPhoneNumber } from '@/lib/auth-client'
 import { useAuth } from '@/context/AuthContext'
 import { toast } from '@/components/app/ui/toast'
 

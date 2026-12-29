@@ -21,6 +21,7 @@ import { toast } from '@/components/app/ui/toast'
 import { getInitials, cn } from '@/lib/utils'
 import { useMemberPortalSync } from '@/hooks/useMemberPortalSync'
 import { getTrainerContactForMember } from '@/lib/trainers'
+import { openExternalUrl } from '@/lib/mobile-links'
 
 type MoodType = 'heavy' | 'calm' | 'fresh' | 'wired'
 
@@ -467,7 +468,7 @@ export default function MemberAppHomePage() {
               const msg = encodeURIComponent(
                 `Hi Coach ${trainerContact.name}, this is ${userFullName} (${memberCode}) from DNA 360.`
               )
-              window.open(`https://wa.me/${digits}?text=${msg}`, '_blank', 'noopener,noreferrer')
+              openExternalUrl(`https://wa.me/${digits}?text=${msg}`)
             }}
             className="w-full px-3 py-2.5 rounded-2xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-between gap-2 transition-all cursor-pointer text-left"
           >

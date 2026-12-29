@@ -10,7 +10,7 @@ import Card from '@/components/app/ui/glass-card'
 import Badge from '@/components/app/ui/badge'
 import WhatsAppComposeModal from '@/components/app/whatsapp/WhatsAppComposeModal'
 import { computeChurnRadar, type ChurnRiskProfile } from '@/lib/churn'
-import { maskPhoneNumber } from '@/lib/auth'
+import { maskPhoneNumber } from '@/lib/auth-client'
 
 export default function ChurnRadar() {
   const [atRiskList] = useState<ChurnRiskProfile[]>(() => computeChurnRadar())

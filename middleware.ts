@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
-import { getSessionFromMemoryByHash, type AuthSessionRecord } from '@/lib/session-store'
+import { getSessionFromMemoryByHash, getUserPasswordChangedAt, type AuthSessionRecord } from '@/lib/session-store'
 
 const PUBLIC_EXACT_PATHS = new Set([
   '/',
@@ -44,6 +44,7 @@ const PUBLIC_PATH_PREFIXES = [
   '/api/auth/login',
   '/api/auth/session',
   '/api/auth/forgot-password',
+  '/api/auth/reset-password',
   '/api/member/delete-account',
   '/api/webhooks/',
   '/api/health',
@@ -184,6 +185,9 @@ async function resolveSession(token: string | undefined): Promise<ResolvedSessio
     const tokenHash = await hashTokenEdge(token)
     const mem = getSessionFromMemoryByHash(tokenHash) || (payload.sessionId ? getSessionFromMemoryByHash(payload.sessionId) : null)
     if (mem?.revoked_at) return null
+
+    const pwChangedAt = payload.userId ? getUserPasswordChangedAt(payload.userId) : 0
+    if (pwChangedAt > 0 && (payload.issuedAt || 0) < pwChangedAt) return null
 
     return {
       role_slug: payload.role,

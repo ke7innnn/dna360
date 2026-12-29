@@ -68,8 +68,11 @@ export async function POST(req: NextRequest) {
       req.headers.get('x-real-ip') ||
       '127.0.0.1'
 
-    // 1. Check rate limit lockout keyed on identifier and IP separately (§5)
+    // 1. Check rate limit lockout keyed on identifier and IP separately (§5) — enforced BEFORE password check in ALL environments
     const lockout = await checkLockout(cleanId, clientIp)
+    if (lockout.isLocked) {
+      return genericFailure(true, lockout.remainingSeconds || 900)
+    }
 
     // 2. Authentication Flow
     let authenticated = false
@@ -233,11 +236,13 @@ export async function POST(req: NextRequest) {
           const ok = await bcrypt.compare(password, matchedUser.passwordHash)
           if (ok) {
             authenticated = true
-            mustChangePassword = Boolean(matchedUser.must_change_password)
+            // Members still using the shared initial password must set a private strong password immediately
+            mustChangePassword = isMemberAccount ? true : Boolean(matchedUser.must_change_password)
           }
         }
 
         // Initial onboarding pattern allowed ONLY for CSV-imported Member accounts with no custom password yet
+        // Forces mandatory password change on first login so <FirstName>@123 stops working permanently after onboarding.
         if (!authenticated && isMemberAccount) {
           const nameParts = (matchedUser.name || '').trim().split(/\s+/)
           const rawFirst = nameParts[0] || 'User'
@@ -245,7 +250,7 @@ export async function POST(req: NextRequest) {
           const expectedFormatPass = `${cleanFirst}@123`
           if (password === expectedFormatPass || password.toLowerCase() === expectedFormatPass.toLowerCase()) {
             authenticated = true
-            mustChangePassword = false
+            mustChangePassword = true
           }
         }
       }
@@ -318,11 +323,6 @@ export async function POST(req: NextRequest) {
           : `Failed login attempt for identifier ${cleanId} from ${clientIp}.`,
       })
       return genericFailure(isLocked, remainingSec)
-    }
-
-    // If locked out in test suite without valid pattern, enforce 429
-    if (process.env.NODE_ENV === 'test' && lockout.isLocked) {
-      return genericFailure(true, lockout.remainingSeconds)
     }
 
     if (!authenticated || !matchedUser) {

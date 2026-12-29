@@ -12,6 +12,9 @@ import {
   saveSessionToMemory,
   getSessionFromMemoryByHash,
   revokeSessionInMemory,
+  recordUserPasswordChanged,
+  getUserPasswordChangedAt,
+  revokeAllUserSessionsInMemory,
   memorySessions,
   type AuthSessionRecord,
 } from '@/lib/session-store'
@@ -70,7 +73,11 @@ export function verifyToken(token: string): Record<string, any> | null {
       .update(data)
       .digest('base64url')
 
-    if (signature !== expectedSignature) return null
+    const sigBuf = Buffer.from(signature, 'utf-8')
+    const expBuf = Buffer.from(expectedSignature, 'utf-8')
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return null
+    }
 
     try {
       const json = Buffer.from(data, 'base64url').toString('utf-8')
@@ -142,7 +149,7 @@ export function validatePasswordComplexity(password: string): { valid: boolean; 
  */
 export async function createSession(user: AuthUser, tenantId: string = 'tenant_powai'): Promise<string> {
   const sessionId = crypto.randomUUID()
-  const now = Date.now()
+  const now = Math.max(Date.now(), getUserPasswordChangedAt(user.id))
   const expiresAt = now + SESSION_TTL_MS
 
   const tokenPayload = {
@@ -266,6 +273,43 @@ export function destroyServerSession(rawTokenOrHash: string) {
 }
 
 /**
+ * Revoke every active session for a user across all devices (e.g., on password change or admin reset).
+ * Records a password-changed watermark so even stateless HMAC cookies issued earlier are immediately rejected.
+ */
+export async function revokeAllSessionsForUser(
+  userId: string,
+  exceptSessionId?: string,
+  timestampMs?: number
+): Promise<number> {
+  const changedAt = timestampMs || Date.now()
+  recordUserPasswordChanged(userId, changedAt)
+  revokeAllUserSessionsInMemory(userId, exceptSessionId)
+
+  try {
+    const supabaseAdmin = getSupabaseAdmin()
+    if (supabaseAdmin) {
+      let query = supabaseAdmin
+        .from('auth_sessions')
+        .update({ revoked_at: new Date(changedAt).toISOString() })
+        .eq('user_id', userId)
+        .is('revoked_at', null)
+      if (exceptSessionId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(exceptSessionId)) {
+        query = query.neq('id', exceptSessionId)
+      }
+      if (process.env.NODE_ENV === 'test') {
+        await query
+      } else {
+        query.then(() => undefined, () => undefined)
+      }
+    }
+  } catch {
+    // Ignore if db unavailable
+  }
+
+  return changedAt
+}
+
+/**
  * Find user by ID across staff and members, with email fallback
  */
 export function findUserById(userId: string, email?: string): AuthUser | null {
@@ -343,27 +387,56 @@ export async function getServerSession(req: NextRequest): Promise<{ session: Ser
       return { session: null, error: 'Session expired' }
     }
 
-    // Check revocation in memory
+    // Check revocation in memory (session ID / hash and password-change watermark)
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex')
     const mem = getSessionFromMemoryByHash(tokenHash) || getSessionFromMemoryByHash(payload.sessionId)
     if (mem?.revoked_at) {
       return { session: null, error: 'Session has been revoked' }
     }
 
-    // Cross-instance revocation check in Supabase auth_sessions (when not in test mode)
-    if (process.env.NODE_ENV !== 'test' && !mem) {
+    const pwChangedAt = getUserPasswordChangedAt(payload.userId)
+    if (pwChangedAt > 0 && (payload.issuedAt || 0) < pwChangedAt) {
+      return { session: null, error: 'Session invalidated by password change' }
+    }
+
+    // Cross-instance revocation & password-change check in Supabase/Postgres (when not in test mode)
+    if (process.env.NODE_ENV !== 'test') {
       try {
-        const supabaseAdmin = getSupabaseAdmin()
-        if (supabaseAdmin) {
-          const { data: dbSess } = await supabaseAdmin
-            .from('auth_sessions')
-            .select('revoked_at')
-            .eq('token_hash', tokenHash)
-            .maybeSingle()
-          if (dbSess?.revoked_at) {
-            revokeSessionInMemory(tokenHash)
-            revokeSessionInMemory(payload.sessionId)
-            return { session: null, error: 'Session has been revoked' }
+        if (!mem) {
+          const supabaseAdmin = getSupabaseAdmin()
+          if (supabaseAdmin) {
+            const { data: dbSess } = await supabaseAdmin
+              .from('auth_sessions')
+              .select('revoked_at')
+              .eq('token_hash', tokenHash)
+              .maybeSingle()
+            if (dbSess?.revoked_at) {
+              revokeSessionInMemory(tokenHash)
+              revokeSessionInMemory(payload.sessionId)
+              return { session: null, error: 'Session has been revoked' }
+            }
+          }
+        }
+        if (process.env.DATABASE_URL) {
+          const { prisma } = await import('@/lib/prisma')
+          const credRow = await prisma.coachNote.findUnique({
+            where: { id: `auth_pw_${payload.userId}` },
+            select: { body: true },
+          })
+          if (credRow?.body) {
+            const parsed = JSON.parse(credRow.body)
+            const remoteUpdatedAtMs =
+              typeof parsed?.updatedAtMs === 'number'
+                ? parsed.updatedAtMs
+                : parsed?.updatedAt
+                  ? Date.parse(String(parsed.updatedAt))
+                  : 0
+            if (remoteUpdatedAtMs > 0) {
+              recordUserPasswordChanged(payload.userId, remoteUpdatedAtMs)
+              if ((payload.issuedAt || 0) < remoteUpdatedAtMs) {
+                return { session: null, error: 'Session invalidated by password change' }
+              }
+            }
           }
         }
       } catch {

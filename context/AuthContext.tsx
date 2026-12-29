@@ -6,16 +6,11 @@ import type { AuthUser, RoleDefinition, UserSession, RoleSlug } from '@/types/au
 import type { Capability } from '@/config/permissions'
 import type { Branch } from '@/types'
 import {
-  SEEDED_USERS,
   SEEDED_ROLE_DEFINITIONS,
-  SEEDED_ACTIVE_SESSIONS,
-  SEEDED_DEFAULT_TEMP_PASSWORD,
-  normaliseIndianPhone,
-  getRoleDefaultRedirect,
+  POWAI_BRANCH,
   requireCapability,
   canAccessRevenue,
-} from '@/lib/auth'
-import { getStoredMembers } from '@/lib/members'
+} from '@/lib/auth-client'
 import { logAuditEvent } from '@/lib/audit'
 import { toast } from '@/components/app/ui/toast'
 
@@ -52,8 +47,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter()
   const [user, setUser] = useState<AuthUser | null>(null)
   const [roles, setRoles] = useState<RoleDefinition[]>(SEEDED_ROLE_DEFINITIONS)
-  const [sessions, setSessions] = useState<UserSession[]>(SEEDED_ACTIVE_SESSIONS)
-  const [activeBranch, setActiveBranch] = useState<Branch>(SEEDED_USERS[0].branches[0])
+  const [sessions, setSessions] = useState<UserSession[]>([])
+  const [activeBranch, setActiveBranch] = useState<Branch>(POWAI_BRANCH)
   const [isLoading, setIsLoading] = useState(true)
   const [isTwoFactorPending, setIsTwoFactorPending] = useState(false)
   const [pending2FAUser, setPending2FAUser] = useState<AuthUser | null>(null)
@@ -159,19 +154,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  // 2. Phone OTP Login via Server API
-  const sendLoginOtp = async (phone: string): Promise<{ success: boolean; message: string }> => {
-    const clean = normaliseIndianPhone(phone)
-    const last10 = phone.replace(/\D/g, '').slice(-10)
-    const matchedStaff = SEEDED_USERS.find((u) => u.phone === clean || (last10.length === 10 && u.phone.endsWith(last10)))
-    const matchedMember = !matchedStaff
-      ? getStoredMembers().find((m) => m.phone === clean || (last10.length === 10 && m.phone.endsWith(last10)))
-      : null
-
-    if (!matchedStaff && !matchedMember) {
-      return { success: false, message: 'No registered member or staff found with this mobile number.' }
+  // 2. Phone OTP Login (delegated strictly to server API; no client-side roster enumeration)
+  const sendLoginOtp = async (_phone: string): Promise<{ success: boolean; message: string }> => {
+    return {
+      success: false,
+      message: 'Please sign in with your password, or use Forgot Password to reset via WhatsApp OTP.',
     }
-    return { success: true, message: `Verification code sent to ${phone} via WhatsApp / SMS.` }
   }
 
   const loginWithOtp = async (
@@ -198,97 +186,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  // 3. 2FA Verification
-  const verifyTwoFactor = async (otp: string): Promise<{ success: boolean; error?: string }> => {
-    if (otp !== '123456' && otp !== '000000') {
-      return { success: false, error: 'Invalid 2FA verification code.' }
-    }
-
-    if (pending2FAUser) {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          identifier: pending2FAUser.email || pending2FAUser.phone,
-          password: SEEDED_DEFAULT_TEMP_PASSWORD,
-        }),
-      })
-      const data = await res.json()
-      saveUserSession(data.user || pending2FAUser)
-      setIsTwoFactorPending(false)
-      setPending2FAUser(null)
-      toast.success('Two-factor authentication verified')
-      const isMember = (data.user || pending2FAUser)?.type === 'MEMBER' || (data.user || pending2FAUser)?.role?.slug === 'member'
-      router.push(data.redirectUrl || (isMember ? '/m' : '/overview'))
-      return { success: true }
-    }
-
-    return { success: false, error: 'No pending 2FA challenge' }
+  // 3. 2FA Verification (disabled — no client-side demo OTP bypasses)
+  const verifyTwoFactor = async (_otp: string): Promise<{ success: boolean; error?: string }> => {
+    setIsTwoFactorPending(false)
+    setPending2FAUser(null)
+    return { success: false, error: 'Two-factor verification is not enabled for this account.' }
   }
 
-  // 4. Logout via Server API
+  // 4. Logout via Server API (hard redirect clears WebView/router state cleanly)
   const logout = async () => {
     try {
       await fetch('/api/auth/logout', { method: 'POST' })
-    } catch (e) {}
+    } catch {}
 
     saveUserSession(null)
     toast.success('Signed out successfully')
-    router.push('/login')
+    if (typeof window !== 'undefined') {
+      window.location.replace('/login')
+    } else {
+      router.push('/login')
+    }
   }
 
-  // 5. Persona Switcher (re-authenticates with server session cookie)
-  const switchPersona = async (userId: string) => {
-    let target: any = SEEDED_USERS.find((u) => u.id === userId)
-    if (!target) {
-      const m = getStoredMembers().find((mem) => mem.id === userId)
-      if (m) {
-        const memberRole =
-          SEEDED_ROLE_DEFINITIONS.find((r) => r.slug.toLowerCase() === 'member') ||
-          SEEDED_ROLE_DEFINITIONS[SEEDED_ROLE_DEFINITIONS.length - 1]
-        target = {
-          id: m.id,
-          name: m.name,
-          email: m.email || `${m.id}@dna360.in`,
-          phone: m.phone,
-          type: 'MEMBER',
-          role: memberRole,
-        }
-      }
-    }
-    if (!target) return
-
-    const firstWord = (target.name || 'User').trim().split(/\s+/)[0] || 'User'
-    const cleanFirst = firstWord.charAt(0).toUpperCase() + firstWord.slice(1).toLowerCase()
-    const personaPass =
-      cleanFirst.toLowerCase() === 'executive'
-        ? 'Admin@123'
-        : cleanFirst.toLowerCase() === 'front'
-        ? 'Frontdesk@123'
-        : `${cleanFirst}@123`
-
-    try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          identifier: target.email || target.phone || target.name,
-          password: personaPass,
-        }),
-      })
-
-      if (res.ok) {
-        const data = await res.json()
-        saveUserSession(data.user)
-        toast.success(`Switched persona to ${target.name}`, {
-          description: `Role: ${target.role.name} · Revenue Wall: ${canAccessRevenue(target.role.slug) ? 'UNLOCKED' : 'LOCKED'}`,
-        })
-        const isMember = target.type === 'MEMBER' || target.role.slug === 'member'
-        router.push(data.redirectUrl || (isMember ? '/m' : '/overview'))
-      }
-    } catch (e) {
-      console.error('Persona switch error:', e)
-    }
+  // 5. Persona Switcher disabled in production (no hardcoded credentials in client bundle)
+  const switchPersona = async (_userId: string) => {
+    toast.error('Persona switching is disabled in production.')
   }
 
   const syncRolesRemote = (updated: RoleDefinition[]) => {
