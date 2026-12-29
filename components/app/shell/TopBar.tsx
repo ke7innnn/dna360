@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 import { useSidebar } from './Sidebar'
 import { getInitials } from '@/lib/utils'
 import { useAuth } from '@/context/AuthContext'
+import { getRoleDefaultRedirect } from '@/lib/auth'
 import {
   getInAppNotifications,
   getUnreadCount,
@@ -295,18 +296,23 @@ function NotificationMenu() {
 import CommandPalette from './CommandPalette'
 
 // ─── Main TopBar ───
+const STAFF_HOME_ROUTES = new Set([
+  '/overview',
+  '/front-desk',
+  '/classes',
+  '/staff',
+  '/leads',
+  '/attendance',
+])
+
 export default function TopBar() {
   const { setMobileOpen, collapsed } = useSidebar()
   const { user, logout } = useAuth()
   const pathname = usePathname()
   const router = useRouter()
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
-  const showMobileBack = Boolean(
-    pathname &&
-      pathname !== '/overview' &&
-      pathname !== '/front-desk' &&
-      pathname !== '/classes'
-  )
+  const roleHome = user ? getRoleDefaultRedirect(user.role?.slug || '') : '/overview'
+  const showMobileBack = Boolean(pathname && !STAFF_HOME_ROUTES.has(pathname))
 
   // Listen for ⌘K / Ctrl+K and custom Sidebar trigger
   useEffect(() => {
@@ -362,7 +368,7 @@ export default function TopBar() {
                   if (typeof window !== 'undefined' && window.history.length > 1) {
                     router.back()
                   } else {
-                    router.push('/overview')
+                    router.push(roleHome)
                   }
                 }}
                 className="md:hidden p-1.5 rounded-[var(--r-sm)] text-[var(--ink-2)] hover:text-white hover:bg-[var(--surface-2)] cursor-pointer shrink-0"

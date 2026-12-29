@@ -14,6 +14,7 @@ import { cn, getInitials } from '@/lib/utils'
 import type { NavItem, RoleName } from '@/types'
 import { ALL_NAV_GROUPS, type AppNavItem, type AppNavGroup } from '@/config/navigation'
 import { useAuth } from '@/context/AuthContext'
+import { getRoleDefaultRedirect } from '@/lib/auth'
 
 // ─── Icon Map ───
 const iconMap: Record<string, LucideIcon> = {
@@ -91,10 +92,16 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 // ─── Nav Item Component ───
 function SidebarNavItem({ item, collapsed, onItemClick }: { item: AppNavItem; collapsed: boolean; onItemClick?: () => void }) {
   const pathname = usePathname()
-  const isActive = pathname === item.href || (item.href !== '/dashboard' && item.href !== '/overview' && pathname.startsWith(item.href))
+  const isActive =
+    pathname === item.href ||
+    (item.href !== '/dashboard' &&
+      item.href !== '/overview' &&
+      item.href !== '/settings' &&
+      item.href !== '/m' &&
+      pathname.startsWith(`${item.href}/`))
   const Icon = iconMap[item.icon] || LayoutDashboard
 
-  const badgeCount = item.href === '/members' ? 659 : item.badge
+  const badgeCount = item.badge
 
   return (
     <Link
@@ -142,6 +149,7 @@ export default function Sidebar({ role }: { role?: RoleName }) {
   const { user, can, logout } = useAuth()
 
   const isMember = user?.type === 'MEMBER' || (!user && role === 'member')
+  const homeHref = user ? getRoleDefaultRedirect(user.role?.slug || '') : isMember ? '/m' : '/overview'
   const userName = user?.name || (isMember ? 'Member' : 'Executive Admin')
   const userRoleTitle = user?.designation || user?.role?.name || (isMember ? 'Member' : 'Owner / Executive')
 
@@ -204,7 +212,7 @@ export default function Sidebar({ role }: { role?: RoleName }) {
       >
         {/* Brand Header */}
         <div className="flex items-center h-16 px-4 border-b border-[rgba(255,255,255,0.06)] justify-between shrink-0">
-          <Link href={isMember ? '/m' : '/overview'} className="flex items-center gap-3">
+          <Link href={homeHref} className="flex items-center gap-3">
             <DnaLogoMark />
             {(!collapsed || mobileOpen) && (
               <div className="flex flex-col">

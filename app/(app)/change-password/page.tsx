@@ -3,16 +3,22 @@
 import React, { useState, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import Image from 'next/image'
-import { Lock, Eye, EyeOff, ShieldAlert, CheckCircle2, XCircle, ArrowRight, ShieldCheck } from 'lucide-react'
+import { Lock, Eye, EyeOff, ShieldAlert, CheckCircle2, XCircle, ArrowRight, ShieldCheck, ArrowLeft, LogOut } from 'lucide-react'
 import Button from '@/components/app/ui/button'
 import Input from '@/components/app/ui/input'
 import { useAuth } from '@/context/AuthContext'
+import { getRoleDefaultRedirect } from '@/lib/auth'
 import { toast } from '@/components/app/ui/toast'
 
 export default function ChangePasswordPage() {
   const router = useRouter()
-  const { user } = useAuth()
+  const { user, logout } = useAuth()
 
+  const isMandatoryReset = user?.must_change_password !== false
+  const roleHome = user ? getRoleDefaultRedirect(user.role?.slug || '') : '/overview'
+
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false)
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -33,10 +39,15 @@ export default function ChangePasswordPage() {
 
   const passedCount = Object.values(checks).filter(Boolean).length
   const allValid = checks.length && checks.uppercase && checks.lowercase && checks.number && checks.special && checks.matches
+  const canSubmit = allValid && (isMandatoryReset || currentPassword.trim().length > 0)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!allValid) {
+    if (!isMandatoryReset && !currentPassword.trim()) {
+      setError('Please enter your current password.')
+      return
+    }
+    if (!canSubmit) {
       setError('Please satisfy all password complexity rules and ensure confirmation matches.')
       return
     }
@@ -48,7 +59,11 @@ export default function ChangePasswordPage() {
       const res = await fetch('/api/auth/change-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ newPassword, confirmPassword }),
+        body: JSON.stringify({
+          ...(isMandatoryReset ? {} : { currentPassword }),
+          newPassword,
+          confirmPassword,
+        }),
       })
 
       const data = await res.json()
@@ -72,10 +87,27 @@ export default function ChangePasswordPage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 bg-[#05070E] select-none">
+    <div className="min-h-screen flex items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top,0px))] pb-[max(1rem,env(safe-area-inset-bottom,0px))] bg-[#05070E] select-none">
       <div className="w-full max-w-md bg-[#0A0E1A] border border-[rgba(56,189,248,0.2)] rounded-[24px] p-6 sm:p-8 shadow-[0_0_40px_rgba(0,0,0,0.7)]">
         {/* Header */}
-        <div className="text-center space-y-2 mb-6">
+        <div className="text-center space-y-2 mb-6 relative">
+          {!isMandatoryReset && (
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof window !== 'undefined' && window.history.length > 1) {
+                  router.back()
+                } else {
+                  router.push(roleHome)
+                }
+              }}
+              className="absolute left-0 top-0 inline-flex items-center gap-1 text-xs font-ui font-medium text-[var(--ink-2)] hover:text-white transition-colors cursor-pointer py-1"
+              aria-label="Go back"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back</span>
+            </button>
+          )}
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#0E162B] to-[#0A0E1A] border border-[rgba(56,189,248,0.35)] flex items-center justify-center mx-auto shadow-[0_0_20px_rgba(59,130,246,0.3)]">
             <Image
               src="/images/dna-emblem.png"
@@ -88,10 +120,12 @@ export default function ChangePasswordPage() {
             />
           </div>
           <h1 className="font-display font-semibold text-xl sm:text-2xl text-white tracking-tight">
-            Set Your Permanent Password
+            {isMandatoryReset ? 'Set Your Permanent Password' : 'Change Your Password'}
           </h1>
           <p className="font-ui text-xs text-[var(--ink-2)] max-w-xs mx-auto">
-            Mandatory security policy (§1). Your temporary credentials must be replaced with a secure password before continuing.
+            {isMandatoryReset
+              ? 'Mandatory security policy (§1). Your temporary credentials must be replaced with a secure password before continuing.'
+              : 'Enter your current password and choose a new strong password for your account.'}
           </p>
         </div>
 
@@ -103,6 +137,32 @@ export default function ChangePasswordPage() {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {!isMandatoryReset && (
+            <div className="relative">
+              <Input
+                label="Current Password"
+                type={showCurrentPassword ? 'text' : 'password'}
+                placeholder="Enter your current password"
+                value={currentPassword}
+                onChange={(e) => {
+                  setCurrentPassword(e.target.value)
+                  if (error) setError(null)
+                }}
+                icon={<Lock className="w-4 h-4" />}
+                autoFocus
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowCurrentPassword(!showCurrentPassword)}
+                className="absolute right-3 top-[28px] text-[var(--muted-2)] hover:text-white cursor-pointer p-1"
+                tabIndex={-1}
+              >
+                {showCurrentPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          )}
+
           <div className="relative">
             <Input
               label="New Password"
@@ -114,7 +174,7 @@ export default function ChangePasswordPage() {
                 if (error) setError(null)
               }}
               icon={<Lock className="w-4 h-4" />}
-              autoFocus
+              autoFocus={isMandatoryReset}
               required
             />
             <button
@@ -218,19 +278,32 @@ export default function ChangePasswordPage() {
 
           <button
             type="submit"
-            disabled={loading || !allValid}
+            disabled={loading || !canSubmit}
             className="w-full py-3 px-4 rounded-full bg-gradient-to-r from-[#1E40AF] via-[#3B82F6] to-[#38BDF8] text-white font-bold text-xs shadow-lg hover:brightness-110 active:scale-95 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             {loading ? (
               <span>Saving Secure Password...</span>
             ) : (
               <>
-                <span>Update Password &amp; Proceed</span>
+                <span>{isMandatoryReset ? 'Update Password & Proceed' : 'Update Password'}</span>
                 <ArrowRight className="w-4 h-4" />
               </>
             )}
           </button>
         </form>
+
+        {isMandatoryReset && (
+          <div className="mt-5 pt-4 border-t border-[rgba(255,255,255,0.06)] flex justify-center">
+            <button
+              type="button"
+              onClick={logout}
+              className="inline-flex items-center gap-1.5 text-xs font-ui font-medium text-[var(--ink-2)] hover:text-[#F87171] transition-colors cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Wrong account? Sign out</span>
+            </button>
+          </div>
+        )}
       </div>
     </div>
   )
