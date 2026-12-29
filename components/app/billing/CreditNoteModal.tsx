@@ -39,9 +39,9 @@ export default function CreditNoteModal({
       invoiceId: invoice.id,
       voidReason: `${reason}: ${notes || 'No extra notes'}`,
       voidedBy: {
-        id: 'usr_mgr_sales_head',
-        name: 'Vikramaditya Shinde',
-        role: 'Asst. Sales Head',
+        id: 'usr_staff_10',
+        name: 'Monica Picholla',
+        role: 'Asst Sales Head',
       },
       issueCreditNote: !voidOnly,
     })

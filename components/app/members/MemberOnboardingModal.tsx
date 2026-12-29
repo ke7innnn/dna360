@@ -644,10 +644,11 @@ export default function MemberOnboardingModal({
               <Select value={salesRep} onValueChange={setSalesRep}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="Rajesh Poojary">Rajesh Poojary (Head Coach & Consultant)</SelectItem>
-                  <SelectItem value="Pallavi More">Pallavi More (Fitness Consultant)</SelectItem>
-                  <SelectItem value="Krish Rawat">Krish Rawat (Fitness Consultant)</SelectItem>
-                  <SelectItem value="Vikramaditya Shinde">Vikramaditya Shinde (Asst. Sales Head)</SelectItem>
+                  <SelectItem value="Monica Picholla">Monica Picholla (Asst Sales Head)</SelectItem>
+                  <SelectItem value="Krish Rawat">Krish Rawat (Sales Executive)</SelectItem>
+                  <SelectItem value="Rajesh Poojary">Rajesh Poojary (Head Trainer)</SelectItem>
+                  <SelectItem value="Aftab Memon">Aftab Memon (Head Trainer)</SelectItem>
+                  <SelectItem value="Keith Shah">Keith Shah (Marketing Head)</SelectItem>
                 </SelectContent>
               </Select>
             </div>

@@ -146,10 +146,11 @@ export default function LeadModal({
             <Select value={assignedRep} onValueChange={setAssignedRep}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="Aftab Memon">Aftab Memon (Front Desk Lead)</SelectItem>
                 <SelectItem value="Monica Picholla">Monica Picholla (Asst Sales Head)</SelectItem>
-                <SelectItem value="Rajesh Poojary">Rajesh Poojary (Head Coach)</SelectItem>
-                <SelectItem value="Hemant Shirke">Hemant Shirke (Reformer & Yoga Lead)</SelectItem>
+                <SelectItem value="Krish Rawat">Krish Rawat (Sales Executive)</SelectItem>
+                <SelectItem value="Rajesh Poojary">Rajesh Poojary (Head Trainer)</SelectItem>
+                <SelectItem value="Aftab Memon">Aftab Memon (Head Trainer)</SelectItem>
+                <SelectItem value="Keith Shah">Keith Shah (Marketing Head)</SelectItem>
               </SelectContent>
             </Select>
           </div>

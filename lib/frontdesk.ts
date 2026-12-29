@@ -313,7 +313,7 @@ export function createWalkInLead(data: Partial<WalkInLead> & Pick<WalkInLead, 'n
         email: newLead.email,
         source: newLead.source || 'Walk-in',
         interestArea: newLead.goal || 'General Gym',
-        assignedStaffName: newLead.assignedTo || 'Pallavi More',
+        assignedStaffName: newLead.assignedTo || 'Krish Rawat',
         trialDate: newLead.trialDate,
         notes: newLead.notes,
       }),

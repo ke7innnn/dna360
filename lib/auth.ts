@@ -2,7 +2,7 @@
    DNA 360 — Auth & Staff Store (RBAC)
    Single-club v1 · Powai
 
-   34 staff on record + Gym Owner + Member personas.
+   32 production employees + 2 system accounts + Member personas.
    Underneath, everyone resolves to User -> Role -> Capabilities.
    Capabilities are the atom; roles are named bundles of them.
    ============================================================ */

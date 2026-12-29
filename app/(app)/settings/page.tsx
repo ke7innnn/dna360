@@ -317,7 +317,7 @@ export default function SettingsPage() {
   const handleRunMigration = (dryRunMode: boolean = isDryRun) => {
     try {
       const parsed: GymexRawRow[] = migrationJson ? JSON.parse(migrationJson) : [
-        { first_name: 'Rohit', last_name: 'Verma', mobile: '9820088111', package_name: 'Annual Gym Membership Package 1', base_cost: 41428.57, sales_rep: 'Pallavi More', gender: 'male', dob: '1990-04-12' },
+        { first_name: 'Rohit', last_name: 'Verma', mobile: '9820088111', package_name: 'Annual Gym Membership Package 1', base_cost: 41428.57, sales_rep: 'Monica Picholla', gender: 'male', dob: '1990-04-12' },
         { first_name: 'Anjali', last_name: 'Desai', mobile: '9820088222', package_name: 'Reformer Pilates — 36 Sessions', base_cost: 42511.43, sales_rep: 'Krish Rawat', gender: 'female', dob: '1994-08-20' },
       ]
 

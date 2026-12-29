@@ -77,7 +77,7 @@ export default function CreateInvoiceModal({
   const [customDiscountText, setCustomDiscountText] = useState('')
   const [isCustomDiscount, setIsCustomDiscount] = useState(false)
   const [discountReason, setDiscountReason] = useState('')
-  const [discountApprover, setDiscountApprover] = useState('Vikramaditya Shinde (Asst. Sales Head)')
+  const [discountApprover, setDiscountApprover] = useState('Monica Picholla (Asst Sales Head)')
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('UPI')
   const [transactionRef, setPrimaryRef] = useState('')
   const [notes, setNotes] = useState('')

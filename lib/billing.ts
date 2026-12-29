@@ -243,7 +243,7 @@ export const SEEDED_PROMOTIONS: Promotion[] = [
     endDate: '2026-09-30',
     applicableProductIds: [],
     active: true,
-    createdBy: 'Vikramaditya Shinde',
+    createdBy: 'Monica Picholla',
   },
   {
     id: 'promo_02',
@@ -255,7 +255,7 @@ export const SEEDED_PROMOTIONS: Promotion[] = [
     endDate: '2027-03-31',
     applicableProductIds: [],
     active: true,
-    createdBy: 'Vikramaditya Shinde',
+    createdBy: 'Monica Picholla',
   },
 ]
 

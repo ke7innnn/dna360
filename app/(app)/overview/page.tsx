@@ -27,7 +27,7 @@ import { getStoredInvoices } from '@/lib/billing'
 import { getStoredPosSales } from '@/lib/frontdesk'
 import { getRevenueMix } from '@/lib/analytics'
 import { formatINR } from '@/lib/gst'
-import { SEEDED_USERS } from '@/lib/auth'
+import { getProductionBiometricStaff } from '@/lib/auth'
 import { logAuditEvent } from '@/lib/audit'
 import { toast } from '@/components/app/ui/toast'
 
@@ -246,7 +246,7 @@ export default function FloorOverviewPage() {
       ptRevMinor,
       ptPct: revMix.ptPct,
       activePtClientsCount,
-      staffCount: SEEDED_USERS.filter((u) => u.type === 'STAFF').length,
+      staffCount: getProductionBiometricStaff().length,
     }
   }, [metrics, refreshTick, remoteMembers, remoteInvoices])
 
