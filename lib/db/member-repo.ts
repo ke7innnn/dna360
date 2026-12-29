@@ -2,7 +2,7 @@ import { prisma } from '@/lib/prisma'
 import { toLocalDateStr, parseLocalDate } from '@/lib/dates'
 import { getStoredPlans } from '@/lib/billing'
 import { DEFAULT_ESSL_CONFIG } from '@/lib/essl'
-import { queueAdmsCommandPersistent, buildAdmsUserSyncCommand } from '@/lib/essl-adms-store'
+import { queueAdmsCommandPersistent, buildAdmsUserSyncCommand, buildAdmsBlockCommand } from '@/lib/essl-adms-store'
 
 function addMonthsLocal(base: Date, months: number): Date {
   const d = new Date(base.getFullYear(), base.getMonth() + months, base.getDate())
@@ -139,11 +139,16 @@ export async function applyPlanPurchaseInDb(params: {
         })
       }
 
-      // Ensure member status is active
+      // Never unban blacklisted members or prematurely unfreeze on a standalone PT/Pilates add-on
+      const isBlacklisted = Boolean(member.blacklisted) || String(member.status || '').toLowerCase() === 'blacklisted'
+      const isFrozen = String(member.status || '').toLowerCase() === 'frozen'
+      const shouldActivateStatus =
+        !isBlacklisted && (derivedCategory === 'gym_membership' || !isFrozen)
+
       await tx.member.update({
         where: { id: member.id },
         data: {
-          status: 'active',
+          ...(shouldActivateStatus ? { status: 'active' } : {}),
           lifetimeValue: member.lifetimeValue + BigInt(amountMinor),
         },
       })
@@ -151,16 +156,23 @@ export async function applyPlanPurchaseInDb(params: {
       return membership
     })
 
-    // Sync renewed expiry to eSSL ADMS door queue asynchronously
-    queueAdmsCommandPersistent(
-      DEFAULT_ESSL_CONFIG.deviceCode,
-      buildAdmsUserSyncCommand({
-        memberCode: member.memberCode,
-        name: member.name,
-        expiryFrom: todayStr,
-        expiryTo: newExpiry,
-      })
-    ).catch(() => {})
+    // Sync renewed expiry & unblock eSSL door access ONLY for non-blacklisted members
+    const isBlacklistedAfter = Boolean(member.blacklisted) || String(member.status || '').toLowerCase() === 'blacklisted'
+    if (!isBlacklistedAfter && derivedCategory === 'gym_membership') {
+      queueAdmsCommandPersistent(
+        DEFAULT_ESSL_CONFIG.deviceCode,
+        buildAdmsUserSyncCommand({
+          memberCode: member.memberCode,
+          name: member.name,
+          expiryFrom: todayStr,
+          expiryTo: newExpiry,
+        })
+      ).catch(() => {})
+      queueAdmsCommandPersistent(
+        DEFAULT_ESSL_CONFIG.deviceCode,
+        buildAdmsBlockCommand(member.memberCode, 'Unblock')
+      ).catch(() => {})
+    }
 
     return result
   } catch (err) {

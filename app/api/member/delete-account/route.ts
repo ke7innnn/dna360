@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getServerSession, destroyServerSession, SESSION_COOKIE_NAME } from '@/lib/server-auth'
+import { getServerSession, destroyServerSession, revokeAllSessionsForUser, SESSION_COOKIE_NAME } from '@/lib/server-auth'
 import { logAuditEvent } from '@/lib/audit'
 import { getSupabaseAdmin } from '@/lib/supabase'
 import { getStoredMembers, updateMember } from '@/lib/members'
@@ -116,6 +116,15 @@ export async function POST(req: NextRequest) {
         retentionNote: 'Statutory financial invoices are archived in accordance with Indian GST laws (Section 36 of CGST Act 2017).',
         effectiveDate: new Date().toISOString(),
       })
+    }
+
+    // Authenticated in-app deletion: members only (prevent accidental staff self-deletion)
+    const callerRoleSlug = String(session.user.role?.slug || '').toLowerCase()
+    if (session.user.type !== 'MEMBER' && callerRoleSlug !== 'member') {
+      return NextResponse.json(
+        { error: 'Staff accounts cannot use member self-deletion. Contact the Club Owner or HR Head.' },
+        { status: 400 }
+      )
     }
 
     // Authenticated in-app deletion: ALWAYS target session.user.id ONLY (ignore forged body.memberId)
@@ -236,11 +245,12 @@ export async function POST(req: NextRequest) {
       console.warn('Supabase session revocation error:', err)
     }
 
-    // Revoke active caller session if logged in
+    // Revoke active caller session + ALL other device sessions immediately via watermark
     const activeToken = req.cookies.get(SESSION_COOKIE_NAME)?.value
     if (activeToken) {
       destroyServerSession(activeToken)
     }
+    await revokeAllSessionsForUser(targetMemberId)
 
     // Record formal audit log
     logAuditEvent({

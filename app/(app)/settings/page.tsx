@@ -97,6 +97,59 @@ export default function SettingsPage() {
   const [migrationReport, setMigrationReport] = useState<any>(null)
   const [isDryRun, setIsDryRun] = useState(true)
   const [testPaymentLoading, setTestPaymentLoading] = useState(false)
+  const [prodSyncStatus, setProdSyncStatus] = useState<{
+    csvCount: number
+    totalDbMembers: number
+    prodSyncedCount: number
+    demoRemainingCount: number
+    warnings: Array<{ srNo: number; name: string; field: string; value: string; issue: string }>
+  } | null>(null)
+  const [prodSyncing, setProdSyncing] = useState(false)
+  const [replaceDemoOnSync, setReplaceDemoOnSync] = useState(true)
+  const [queueDoorOnSync, setQueueDoorOnSync] = useState(true)
+  const [prodSyncReport, setProdSyncReport] = useState<any>(null)
+
+  const fetchProdSyncStatus = async () => {
+    try {
+      const res = await fetch('/api/members/sync-production', { cache: 'no-store' })
+      if (res.ok) {
+        const data = await res.json()
+        setProdSyncStatus(data)
+      }
+    } catch {
+      // ignore non-owner / offline
+    }
+  }
+
+  const handleSyncProductionMembers = async () => {
+    setProdSyncing(true)
+    try {
+      const res = await fetch('/api/members/sync-production', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          replaceDemoMembers: replaceDemoOnSync,
+          syncToDoor: queueDoorOnSync,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.success) {
+        toast.error('Production Sync Failed', {
+          description: data?.error || 'Could not import 678 members into database.',
+        })
+        return
+      }
+      setProdSyncReport(data)
+      toast.success(`Imported ${data.upsertedMembers} Official Powai Members!`, {
+        description: `${data.activeCount} active · ${data.expiringCount} expiring · ${data.graceCount} grace · ${data.inactiveCount} inactive${data.removedDemoMembers ? ` · Removed ${data.removedDemoMembers} demo rows` : ''}`,
+      })
+      fetchProdSyncStatus()
+    } catch (err: any) {
+      toast.error('Production sync error', { description: err?.message })
+    } finally {
+      setProdSyncing(false)
+    }
+  }
 
   const refreshData = () => {
     setProfile(getProfile())
@@ -996,7 +1049,108 @@ export default function SettingsPage() {
         </TabsContent>
 
         {/* TAB 5: Migration */}
-        <TabsContent value="migration" className="pt-4">
+        <TabsContent value="migration" className="pt-4 space-y-5">
+          {/* Official 678 Powai Production Members Sync */}
+          <Card className="p-6 space-y-4 border border-[var(--aurora-1)]/35">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--line)] pb-4">
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="font-display text-base font-semibold text-[var(--ink)]">
+                    Official Powai Members Import (678 Real Members)
+                  </h3>
+                  <Badge status="ok" size="sm">Members data.csv</Badge>
+                </div>
+                <p className="font-ui text-xs text-[var(--muted)] mt-0.5">
+                  Imports all 678 verified members (<code className="font-mono">DNA-POW-0001</code> to <code className="font-mono">0678</code>, eSSL PINs <code className="font-mono">1–678</code>, 48 corporate GSTINs, zero overlap with staff PINs <code className="font-mono">9001–9032</code>). Re-running is safe and never overwrites check-ins, streaks, or saved passwords.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={fetchProdSyncStatus}
+                icon={<RefreshCw className="w-3.5 h-3.5" />}
+              >
+                Check DB Status
+              </Button>
+            </div>
+
+            {prodSyncStatus && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="p-3 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--line)]">
+                  <span className="text-[var(--muted)] block text-[10px] uppercase tracking-wider">CSV Ready</span>
+                  <span className="font-mono font-bold text-base text-white">{prodSyncStatus.csvCount}</span>
+                </div>
+                <div className="p-3 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--line)]">
+                  <span className="text-[var(--muted)] block text-[10px] uppercase tracking-wider">Total in DB</span>
+                  <span className="font-mono font-bold text-base text-white">{prodSyncStatus.totalDbMembers}</span>
+                </div>
+                <div className="p-3 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--line)]">
+                  <span className="text-[var(--muted)] block text-[10px] uppercase tracking-wider">Real Synced</span>
+                  <span className="font-mono font-bold text-base text-[#34D399]">{prodSyncStatus.prodSyncedCount}</span>
+                </div>
+                <div className="p-3 rounded-[var(--r-sm)] bg-[var(--surface-2)] border border-[var(--line)]">
+                  <span className="text-[var(--muted)] block text-[10px] uppercase tracking-wider">Demo Rows Left</span>
+                  <span className="font-mono font-bold text-base text-[#FBBF24]">{prodSyncStatus.demoRemainingCount}</span>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-4 text-xs text-[var(--ink-2)]">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={replaceDemoOnSync}
+                  onChange={(e) => setReplaceDemoOnSync(e.target.checked)}
+                  className="accent-[#3B82F6]"
+                />
+                <span>Remove untouched demo seed members (keeps any member with real invoices)</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={queueDoorOnSync}
+                  onChange={(e) => setQueueDoorOnSync(e.target.checked)}
+                  className="accent-[#3B82F6]"
+                />
+                <span>Also queue all 678 members + 32 employees to eSSL door</span>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                type="button"
+                variant="primary"
+                size="md"
+                loading={prodSyncing}
+                onClick={handleSyncProductionMembers}
+                icon={<RefreshCw className="w-3.5 h-3.5" />}
+              >
+                Import 678 Real Members into Database
+              </Button>
+            </div>
+
+            {prodSyncReport && (
+              <div className="p-4 rounded-[var(--r-md)] bg-[var(--surface-2)] border border-emerald-500/30 font-data text-xs space-y-1">
+                <span className="font-bold text-[#34D399]">Official Sync Completed:</span>
+                <p>Upserted: {prodSyncReport.upsertedMembers} members &amp; {prodSyncReport.upsertedMemberships} memberships</p>
+                <p>Status: {prodSyncReport.activeCount} active · {prodSyncReport.expiringCount} expiring soon · {prodSyncReport.graceCount} grace · {prodSyncReport.inactiveCount} expired</p>
+                <p>Demo Seed Rows Removed: {prodSyncReport.removedDemoMembers}</p>
+                {prodSyncReport.doorQueuedCount > 0 && (
+                  <p>Queued to eSSL Door: {prodSyncReport.doorQueuedCount} members + {prodSyncReport.staffDoorQueuedCount} staff</p>
+                )}
+              </div>
+            )}
+
+            <div className="p-3.5 rounded-[var(--r-sm)] bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200 space-y-1">
+              <p className="font-semibold">3 phone numbers in CSV to verify with front desk (imported safely, flagged for WhatsApp/OTP):</p>
+              <p>• SR 72 — PHYSIOCELL Corporate (<code>1234567810</code> placeholder)</p>
+              <p>• SR 568 — Jasmeher Arora (<code>97695 0605</code> — only 9 digits)</p>
+              <p>• SR 604 — Catherine (<code>982130052</code> — only 9 digits)</p>
+              <p className="text-amber-300/80 pt-0.5">13 placeholder/2026 DOB typos were also cleaned to blank so birthday reminders stay accurate.</p>
+            </div>
+          </Card>
+
           <Card className="p-6 space-y-4">
             <div className="border-b border-[var(--line)] pb-4">
               <h3 className="font-display text-base font-semibold text-[var(--ink)]">

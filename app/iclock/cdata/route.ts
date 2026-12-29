@@ -3,7 +3,7 @@ import {
   recordAdmsHeartbeatPersistent,
   queueAdmsCommandPersistent,
 } from '@/lib/essl-adms-store'
-import { validateAdmsRequest } from '@/lib/essl-adms-auth'
+import { validateAdmsRequest, INTERNAL_ADMS_FORWARD_TOKEN } from '@/lib/essl-adms-auth'
 import { POST as handleEsslWebhook } from '@/app/api/webhooks/essl/route'
 import { DEFAULT_ESSL_CONFIG } from '@/lib/essl'
 
@@ -120,6 +120,7 @@ export async function POST(req: NextRequest) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'x-internal-adms-token': INTERNAL_ADMS_FORWARD_TOKEN,
           ...(internalSecret ? { 'x-essl-secret': internalSecret } : {}),
         },
         body: JSON.stringify(syntheticPayload),

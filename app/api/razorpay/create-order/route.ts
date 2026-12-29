@@ -24,6 +24,24 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}))
     const { invoiceId, invoiceData, planType, planId, isTest } = body
 
+    // Block blacklisted members from self-reactivating via online checkout
+    const callerRoleSlug = session.user.role?.slug?.toLowerCase() || ''
+    const isMemberSession = session.user.type === 'MEMBER' || callerRoleSlug === 'member'
+    if (isMemberSession && process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
+      const dbCaller = await prisma.member
+        .findUnique({
+          where: { id: session.user.id },
+          select: { blacklisted: true, status: true },
+        })
+        .catch(() => null)
+      if (dbCaller && (dbCaller.blacklisted || String(dbCaller.status || '').toLowerCase() === 'blacklisted')) {
+        return NextResponse.json(
+          { error: 'Forbidden: Account is restricted. Please contact club management.' },
+          { status: 403 }
+        )
+      }
+    }
+
     let targetInvoice: any = null
     let purchasedPlan: { id: string; title: string } | null = null
 

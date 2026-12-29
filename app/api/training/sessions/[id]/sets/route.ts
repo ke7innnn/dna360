@@ -75,6 +75,26 @@ export async function POST(
 
     if (process.env.NODE_ENV !== 'test') {
       try {
+        const ownedExercise = await prisma.sessionExercise.findFirst({
+          where: { id: sessionExerciseId, sessionId: params.id },
+          select: { id: true },
+        })
+        if (!ownedExercise) {
+          return NextResponse.json(
+            { error: 'Forbidden: Exercise does not belong to this workout session.' },
+            { status: 403 }
+          )
+        }
+        const existingLog = await prisma.setLog.findUnique({
+          where: { clientLogId },
+          include: { sessionExercise: { select: { sessionId: true } } },
+        })
+        if (existingLog && existingLog.sessionExercise.sessionId !== params.id) {
+          return NextResponse.json(
+            { error: 'Forbidden: Cannot overwrite a set log belonging to another session.' },
+            { status: 403 }
+          )
+        }
         await prisma.setLog.upsert({
           where: { clientLogId },
           update: {
@@ -146,7 +166,14 @@ export async function DELETE(
     }
 
     if (process.env.NODE_ENV !== 'test') {
-      await prisma.setLog.deleteMany({ where: { clientLogId } }).catch((dbErr) => {
+      await prisma.setLog
+        .deleteMany({
+          where: {
+            clientLogId,
+            sessionExercise: { sessionId: params.id },
+          },
+        })
+        .catch((dbErr) => {
         console.warn('Supabase SetLog delete notice:', dbErr)
       })
     }

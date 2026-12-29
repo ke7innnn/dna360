@@ -137,8 +137,8 @@ export async function PUT(
       if (process.env.NODE_ENV !== 'test') {
         try {
           await upsertCatalogExercise(body.targetExerciseId)
-          await prisma.sessionExercise.update({
-            where: { id: sessionExerciseId },
+          await prisma.sessionExercise.updateMany({
+            where: { id: sessionExerciseId, sessionId: params.id },
             data: {
               swappedFromId: body.fromExerciseId || undefined,
               exerciseId: body.targetExerciseId,
@@ -154,8 +154,8 @@ export async function PUT(
       const skipped = resolved.mem ? skipSessionExercise(params.id, sessionExerciseId, body.reason) : true
       if (process.env.NODE_ENV !== 'test') {
         await prisma.sessionExercise
-          .update({
-            where: { id: sessionExerciseId },
+          .updateMany({
+            where: { id: sessionExerciseId, sessionId: params.id },
             data: { skipped: true, note: body.reason || null },
           })
           .catch(() => {})

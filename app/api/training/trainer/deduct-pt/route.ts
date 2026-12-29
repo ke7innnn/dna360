@@ -30,6 +30,12 @@ export async function POST(req: NextRequest) {
       })
 
       if (dbMember) {
+        if (dbMember.blacklisted || dbMember.status === 'blacklisted' || dbMember.status === 'frozen') {
+          return NextResponse.json(
+            { error: `Cannot deduct PT session while member account is ${dbMember.blacklisted ? 'blacklisted' : dbMember.status}.` },
+            { status: 403 }
+          )
+        }
         if (!isSuperRole) {
           const isAssigned =
             dbMember.assignedTrainerId === user.id || Boolean(user.assignedClientIds?.includes(body.memberId))

@@ -1,6 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server'
+import crypto from 'crypto'
 import { prisma } from '@/lib/prisma'
 import { DEFAULT_ESSL_CONFIG } from '@/lib/essl'
+
+// Runtime-only internal secret so validated /iclock/cdata punches can forward to /api/webhooks/essl
+// without ever leaking or requiring bypasses on public webhook requests.
+const gAdms = globalThis as unknown as { __dna360_internal_adms_token?: string }
+if (!gAdms.__dna360_internal_adms_token) {
+  gAdms.__dna360_internal_adms_token = crypto.randomBytes(24).toString('hex')
+}
+export const INTERNAL_ADMS_FORWARD_TOKEN = gAdms.__dna360_internal_adms_token
 
 export type AdmsValidationResult =
   | { ok: true; sn: string; ip?: string; dbWebhookSecret: string }

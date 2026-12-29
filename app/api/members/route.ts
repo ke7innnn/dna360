@@ -323,7 +323,21 @@ export async function POST(req: NextRequest) {
 
     // Audit Log sync from lib/audit.ts
     if (body.action === 'LOG_AUDIT' && body.entry) {
+      const { isValidNamespaceId } = await import('@/lib/coachnote-guard')
       const entry = body.entry
+      if (!entry?.id || !isValidNamespaceId(entry.id, ['aud_'])) {
+        return NextResponse.json(
+          { error: 'Invalid audit entry id namespace.' },
+          { status: 400 }
+        )
+      }
+      const existingAud = await prisma.coachNote.findUnique({ where: { id: entry.id } }).catch(() => null)
+      if (existingAud && existingAud.authorId !== 'SYSTEM_AUDIT') {
+        return NextResponse.json(
+          { error: 'Forbidden: Cannot overwrite protected record.' },
+          { status: 403 }
+        )
+      }
       await prisma.coachNote.upsert({
         where: { id: entry.id },
         update: { body: JSON.stringify(entry) },
@@ -339,9 +353,9 @@ export async function POST(req: NextRequest) {
 
     // Invoice sync from lib/billing.ts
     if (body.action === 'SYNC_INVOICE' && body.invoice) {
-      if (!isOwner && !userCaps.includes('billing.create') && !userCaps.includes('billing.view')) {
+      if (!isOwner && !userCaps.includes('billing.create')) {
         return NextResponse.json(
-          { error: 'Forbidden: Billing capability required to record invoices.', code: 'FORBIDDEN' },
+          { error: 'Forbidden: Billing create permission required to record invoices.', code: 'FORBIDDEN' },
           { status: 403 }
         )
       }
@@ -438,6 +452,35 @@ export async function POST(req: NextRequest) {
     }
 
     const isMaskedPhone = (p?: string | null) => !p || /[*X•]/.test(p)
+    const SHARED_DESK_LAST10 = new Set(['9324462384', '8422824228'])
+    const existingById = await prisma.member
+      .findUnique({ where: { id: m.id }, select: { id: true } })
+      .catch(() => null)
+
+    if (!existingById && !isMaskedPhone(m.phone)) {
+      const last10 = String(m.phone).replace(/\D/g, '').slice(-10)
+      if (last10.length === 10 && !SHARED_DESK_LAST10.has(last10)) {
+        const dup = await prisma.member
+          .findFirst({
+            where: {
+              phone: { endsWith: last10 },
+              NOT: { email: { startsWith: 'deleted_' } },
+            },
+            select: { id: true, name: true, memberCode: true },
+          })
+          .catch(() => null)
+        if (dup) {
+          return NextResponse.json(
+            {
+              error: `A member with this phone number already exists (${dup.name} · ${dup.memberCode}).`,
+              code: 'DUPLICATE_PHONE',
+            },
+            { status: 409 }
+          )
+        }
+      }
+    }
+
     const upserted = await prisma.member.upsert({
       where: { id: m.id },
       update: {
@@ -488,6 +531,27 @@ export async function POST(req: NextRequest) {
         assignedTrainerName: m.assigned_trainer_name || null,
       },
     })
+
+    // Keep physical eSSL door access synchronized with blacklist / freeze / active status
+    if (process.env.NODE_ENV !== 'test') {
+      try {
+        const { DEFAULT_ESSL_CONFIG } = await import('@/lib/essl')
+        const { queueAdmsCommandPersistent, buildAdmsBlockCommand } = await import('@/lib/essl-adms-store')
+        if (m.blacklisted === true || m.status === 'blacklisted' || m.status === 'frozen') {
+          queueAdmsCommandPersistent(
+            DEFAULT_ESSL_CONFIG.deviceCode,
+            buildAdmsBlockCommand(upserted.memberCode, 'Block')
+          ).catch(() => {})
+        } else if (m.blacklisted === false && m.status === 'active') {
+          queueAdmsCommandPersistent(
+            DEFAULT_ESSL_CONFIG.deviceCode,
+            buildAdmsBlockCommand(upserted.memberCode, 'Unblock')
+          ).catch(() => {})
+        }
+      } catch {
+        // non-blocking hardware sync
+      }
+    }
 
     // Sync active_memberships if provided
     if (Array.isArray(m.active_memberships)) {

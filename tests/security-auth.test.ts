@@ -39,6 +39,13 @@ import { POST as loginApi } from '../app/api/auth/login/route'
 import { POST as changePasswordApi } from '../app/api/auth/change-password/route'
 import { POST as resetPasswordApi } from '../app/api/auth/reset-password/route'
 import { POST as adminResetPasswordApi } from '../app/api/auth/admin-reset-password/route'
+import { POST as settingsPostApi } from '../app/api/settings/route'
+import { POST as membersPostApi } from '../app/api/members/route'
+import { POST as deleteAccountApi } from '../app/api/member/delete-account/route'
+import { GET as esslWebhookGetApi } from '../app/api/webhooks/essl/route'
+import { POST as syncProdMembersApi } from '../app/api/members/sync-production/route'
+import { PRODUCTION_MEMBERS, PRODUCTION_MEMBERS_COUNT } from '../lib/production-members'
+import { getProductionBiometricStaff } from '../lib/auth'
 import { generateAndStoreOtp, _clearOtpStoreForTests } from '../lib/auth-otp'
 import fs from 'fs'
 import path from 'path'
@@ -962,6 +969,133 @@ async function runTests() {
   assert(
     !authCtxSrc.includes('SEEDED_DEFAULT_TEMP_PASSWORD') && !authCtxSrc.includes('SEEDED_USERS'),
     'AuthContext.tsx does not import SEEDED_DEFAULT_TEMP_PASSWORD or SEEDED_USERS into client bundle'
+  )
+
+  // ─── Section 16: 14 Loophole Seals & Official 678 Production Members Verification ───
+  console.log('\n--- 16. Loophole Seals & 678 Production Members Integrity ---')
+
+  // Mint fresh member session (previous memberToken was intentionally revoked by Section 15e admin reset)
+  const freshMemberToken = await createServerSession(memberUser)
+
+  // 16a: Shared CoachNote ID namespace attack blocked on settings & members endpoints
+  const agrNamespaceRes = await settingsPostApi(
+    new NextRequest('http://localhost:3000/api/settings', {
+      method: 'POST',
+      headers: {
+        cookie: `${SESSION_COOKIE_NAME}=${freshMemberToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        action: 'UPSERT_AGREEMENT',
+        agreement: { id: 'auth_pw_usr_owner_01', member_id: memberUser.id },
+      }),
+    })
+  )
+  assert(
+    agrNamespaceRes.status === 400,
+    'UPSERT_AGREEMENT blocks reserved auth_pw_* coachNote ID overwrite with HTTP 400'
+  )
+
+  const accNamespaceRes = await settingsPostApi(
+    new NextRequest('http://localhost:3000/api/settings', {
+      method: 'POST',
+      headers: {
+        cookie: `${SESSION_COOKIE_NAME}=${freshOwnerToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        action: 'LOG_ACCESS',
+        entry: { id: 'cfg_essl_config', memberId: 'mem_001' },
+      }),
+    })
+  )
+  assert(
+    accNamespaceRes.status === 400,
+    'LOG_ACCESS blocks reserved cfg_* coachNote ID overwrite with HTTP 400'
+  )
+
+  const audNamespaceRes = await membersPostApi(
+    new NextRequest('http://localhost:3000/api/members', {
+      method: 'POST',
+      headers: {
+        cookie: `${SESSION_COOKIE_NAME}=${freshOwnerToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        action: 'LOG_AUDIT',
+        entry: { id: 'auth_pw_usr_owner_01', entityId: 'usr_owner_01' },
+      }),
+    })
+  )
+  assert(
+    audNamespaceRes.status === 400,
+    'LOG_AUDIT blocks reserved auth_pw_* coachNote ID overwrite with HTTP 400'
+  )
+
+  // 16b: Staff account blocked from calling member self-deletion endpoint
+  const staffSelfDelRes = await deleteAccountApi(
+    new NextRequest('http://localhost:3000/api/member/delete-account', {
+      method: 'POST',
+      headers: {
+        cookie: `${SESSION_COOKIE_NAME}=${freshOwnerToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ confirmationWord: 'DELETE' }),
+    })
+  )
+  assert(
+    staffSelfDelRes.status === 400,
+    'Staff/Owner session is blocked from member self-deletion with HTTP 400'
+  )
+
+  // 16c: Public eSSL webhook GET must not leak hardware serial number
+  const esslGetRes = await esslWebhookGetApi(new NextRequest('http://localhost:3000/api/webhooks/essl'))
+  const esslGetText = await esslGetRes.text()
+  assert(
+    esslGetRes.status === 200 && !esslGetText.includes('SDE7261100390'),
+    'Public GET /api/webhooks/essl does not leak physical door serial number'
+  )
+
+  // 16d: Production members sync endpoint strictly Owner-only
+  const memberSyncRes = await syncProdMembersApi(
+    new NextRequest('http://localhost:3000/api/members/sync-production', {
+      method: 'POST',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${freshMemberToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+  )
+  const trainerSyncRes = await syncProdMembersApi(
+    new NextRequest('http://localhost:3000/api/members/sync-production', {
+      method: 'POST',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${trainerToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+  )
+  assert(
+    memberSyncRes.status === 403 && trainerSyncRes.status === 403,
+    'POST /api/members/sync-production rejects Member and Trainer with HTTP 403'
+  )
+
+  // 16e: Canonical 678 production members dataset integrity & zero eSSL PIN overlap
+  const memIds = new Set(PRODUCTION_MEMBERS.map((m) => m.id))
+  const memCodes = new Set(PRODUCTION_MEMBERS.map((m) => m.memberCode))
+  const memPins = new Set(PRODUCTION_MEMBERS.map((m) => m.biometricPin))
+  const staffPins = new Set(getProductionBiometricStaff().map((s) => s.biometricPin).filter(Boolean))
+  const pinOverlap = Array.from(memPins).some((p) => staffPins.has(p))
+  const gstinCount = PRODUCTION_MEMBERS.filter((m) => Boolean(m.taxNo)).length
+  const badValidity = PRODUCTION_MEMBERS.filter((m) => !m.validFrom || !m.validTo).length
+
+  assert(
+    PRODUCTION_MEMBERS_COUNT === 678 && PRODUCTION_MEMBERS.length === 678,
+    `Official production members dataset has exact 678 rows (got ${PRODUCTION_MEMBERS.length})`
+  )
+  assert(
+    memIds.size === 678 && memCodes.size === 678 && !pinOverlap,
+    'All 678 members have unique IDs/codes and zero eSSL PIN overlap with staff (9001-9032)'
+  )
+  assert(
+    gstinCount === 48 && badValidity === 0,
+    `All 48 corporate GSTIN records preserved and zero invalid validity dates (gstin=${gstinCount}, badDates=${badValidity})`
   )
 
   console.log('\n============================================================')

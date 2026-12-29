@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from '@/lib/server-auth'
 import { prisma } from '@/lib/prisma'
-import { toLocalDateStr, parseLocalDate } from '@/lib/dates'
+import { toLocalDateStr, localDateOffset, parseLocalDate } from '@/lib/dates'
 
 export const dynamic = 'force-dynamic'
 
@@ -311,17 +311,45 @@ export async function PATCH(req: NextRequest) {
     const action = body.action || 'UPDATE_PROFILE'
     const roleSlug = (session.user.role?.slug || '').toUpperCase()
     const todayLocal = toLocalDateStr()
+    const yesterdayLocal = localDateOffset(-1)
     const lastVisitLocal = member.lastVisitAt ? toLocalDateStr(member.lastVisitAt) : null
+    const computeNextStreak = (currentStreak: number, lastLocal: string | null) => {
+      if (lastLocal === todayLocal) return Math.max(1, currentStreak || 0)
+      if (lastLocal === yesterdayLocal) return (currentStreak || 0) + 1
+      return 1
+    }
+    const memberStatusLower = String(member.status || '').toLowerCase()
+    const isRestrictedMember =
+      Boolean(member.blacklisted) ||
+      memberStatusLower === 'blacklisted' ||
+      memberStatusLower === 'frozen' ||
+      memberStatusLower === 'inactive'
 
-    // 0. Gate Check-In -> increment visits + daily deduplicated streak WITHOUT fabricating a WorkoutSession
+    // 0. Gate Check-In -> active-status guard + 30-min dedup cooldown + real streak reset
     if (action === 'GATE_CHECKIN') {
+      if (isRestrictedMember) {
+        return NextResponse.json(
+          {
+            error: `Access denied: Account is ${member.blacklisted ? 'blacklisted' : memberStatusLower}.`,
+          },
+          { status: 403 }
+        )
+      }
       const now = new Date()
-      const shouldIncrementStreak = lastVisitLocal !== todayLocal
+      if (member.lastVisitAt && now.getTime() - member.lastVisitAt.getTime() < 30 * 60 * 1000) {
+        return NextResponse.json({
+          success: true,
+          deduplicated: true,
+          attendanceStreak: member.attendanceStreak,
+          totalVisits: member.totalCheckIns,
+          lastVisitAt: member.lastVisitAt.toISOString(),
+        })
+      }
       const updatedMember = await prisma.member.update({
         where: { id: member.id },
         data: {
           totalCheckIns: { increment: 1 },
-          ...(shouldIncrementStreak ? { attendanceStreak: { increment: 1 } } : {}),
+          attendanceStreak: computeNextStreak(member.attendanceStreak || 0, lastVisitLocal),
           lastVisitAt: now,
         },
       })
@@ -333,15 +361,14 @@ export async function PATCH(req: NextRequest) {
       })
     }
 
-    // 1. Complete workout session -> deduplicated daily streak + record WorkoutSession (no fake workout from gate)
+    // 1. Complete workout session -> real daily streak + no double-count if already checked in today
     if (action === 'COMPLETE_WORKOUT') {
       const now = new Date()
-      const shouldIncrementStreak = lastVisitLocal !== todayLocal
       const updatedMember = await prisma.member.update({
         where: { id: member.id },
         data: {
-          ...(shouldIncrementStreak ? { attendanceStreak: { increment: 1 } } : {}),
-          totalCheckIns: { increment: 1 },
+          attendanceStreak: computeNextStreak(member.attendanceStreak || 0, lastVisitLocal),
+          ...(lastVisitLocal !== todayLocal ? { totalCheckIns: { increment: 1 } } : {}),
           lastVisitAt: now,
         },
       })
@@ -389,6 +416,19 @@ export async function PATCH(req: NextRequest) {
       }
 
       if (isMember) {
+        if (isRestrictedMember) {
+          return NextResponse.json(
+            { error: `Cannot request freeze while account is ${member.blacklisted ? 'blacklisted' : memberStatusLower}.` },
+            { status: 403 }
+          )
+        }
+        const requestedStart = body.startDate ? String(body.startDate).slice(0, 10) : todayLocal
+        if (requestedStart < todayLocal) {
+          return NextResponse.json(
+            { error: 'Freeze start date cannot be in the past.' },
+            { status: 400 }
+          )
+        }
         const existingPending = await prisma.coachNote.findMany({
           where: { authorId: 'FREEZE_REQUEST', memberId: member.id },
           orderBy: { createdAt: 'desc' },
@@ -470,18 +510,36 @@ export async function PATCH(req: NextRequest) {
 
         if (body.requestId) {
           const note = await tx.coachNote.findUnique({ where: { id: body.requestId } })
-          if (note) {
-            const parsed = JSON.parse(note.body || '{}')
-            parsed.status = 'approved'
-            parsed.approvedBy = session.user.name
-            parsed.approvedAt = new Date().toISOString()
-            await tx.coachNote.update({
-              where: { id: body.requestId },
-              data: { body: JSON.stringify(parsed) },
-            })
+          if (!note || note.authorId !== 'FREEZE_REQUEST' || note.memberId !== member.id) {
+            throw new Error('FREEZE_REQUEST_NOT_FOUND')
           }
+          const parsed = JSON.parse(note.body || '{}')
+          if (parsed.status !== 'pending') {
+            throw new Error('FREEZE_ALREADY_APPROVED')
+          }
+          parsed.status = 'approved'
+          parsed.approvedBy = session.user.name
+          parsed.approvedAt = new Date().toISOString()
+          await tx.coachNote.update({
+            where: { id: body.requestId },
+            data: { body: JSON.stringify(parsed) },
+          })
         }
       })
+
+      // Block physical eSSL door access while membership is frozen
+      if (process.env.NODE_ENV !== 'test') {
+        try {
+          const { DEFAULT_ESSL_CONFIG } = await import('@/lib/essl')
+          const { queueAdmsCommandPersistent, buildAdmsBlockCommand } = await import('@/lib/essl-adms-store')
+          await queueAdmsCommandPersistent(
+            DEFAULT_ESSL_CONFIG.deviceCode,
+            buildAdmsBlockCommand(member.memberCode, 'Block')
+          )
+        } catch {
+          // non-blocking hardware sync
+        }
+      }
 
       return NextResponse.json({
         success: true,
@@ -533,8 +591,8 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ success: true, memberId: member.id })
     }
 
-    if (!PROFILE_EDIT_STAFF_ROLES.has(roleSlug) && roleSlug !== 'TRAINER' && roleSlug !== 'GENERAL_TRAINER') {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    if (!PROFILE_EDIT_STAFF_ROLES.has(roleSlug)) {
+      return NextResponse.json({ error: 'Forbidden: Management or front-desk role required to modify privileged profile fields.' }, { status: 403 })
     }
 
     if (typeof body.attendanceStreak === 'number') updateData.attendanceStreak = body.attendanceStreak
@@ -571,6 +629,12 @@ export async function PATCH(req: NextRequest) {
 
     return NextResponse.json({ success: true, memberId: updated.id })
   } catch (err: any) {
+    if (err?.message === 'FREEZE_ALREADY_APPROVED') {
+      return NextResponse.json({ error: 'Freeze request has already been approved.' }, { status: 409 })
+    }
+    if (err?.message === 'FREEZE_REQUEST_NOT_FOUND') {
+      return NextResponse.json({ error: 'Freeze request not found.' }, { status: 404 })
+    }
     console.error('Member profile PATCH error:', err)
     return NextResponse.json({ error: err.message }, { status: 500 })
   }

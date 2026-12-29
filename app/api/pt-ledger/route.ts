@@ -194,6 +194,12 @@ export async function POST(req: NextRequest) {
     if (!member) {
       return NextResponse.json({ error: 'Member not found' }, { status: 404 })
     }
+    if (member.blacklisted || member.status === 'blacklisted' || member.status === 'frozen') {
+      return NextResponse.json(
+        { error: `Cannot deduct PT session while member account is ${member.blacklisted ? 'blacklisted' : member.status}.` },
+        { status: 403 }
+      )
+    }
 
     if (!isSuperRole) {
       const isAssigned =

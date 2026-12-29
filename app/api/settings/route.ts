@@ -4,6 +4,7 @@ import { getServerSession, SESSION_COOKIE_NAME } from '@/lib/server-auth'
 import { requireCapability, getProductionBiometricStaff, SEEDED_USERS, CLUB_ID_POWAI } from '@/lib/auth'
 import { ROLE_CAPS } from '@/config/permissions'
 import { memorySessions } from '@/lib/session-store'
+import { isValidNamespaceId, hasReservedCoachNotePrefix } from '@/lib/coachnote-guard'
 import crypto from 'crypto'
 
 export const dynamic = 'force-dynamic'
@@ -257,6 +258,9 @@ export async function POST(req: NextRequest) {
       }
 
       const rowId = `cfg_${key}`
+      if (!/^[a-z0-9_]{1,48}$/i.test(String(key))) {
+        return NextResponse.json({ error: 'Invalid config key.' }, { status: 400 })
+      }
       const serialized = JSON.stringify(payload)
       await prisma.coachNote.upsert({
         where: { id: rowId },
@@ -277,11 +281,20 @@ export async function POST(req: NextRequest) {
     if (action === 'UPSERT_AGREEMENT') {
       const { agreement } = body
       if (!agreement?.id) return NextResponse.json({ error: 'Missing agreement.id' }, { status: 400 })
+      if (!isValidNamespaceId(agreement.id, ['agr_'])) {
+        return NextResponse.json({ error: 'Invalid agreement id namespace.' }, { status: 400 })
+      }
+      const isMemberCaller =
+        session.user.type === 'MEMBER' || (session.user.role?.slug || '').toUpperCase() === 'MEMBER'
       const canManage =
         requireCapability(session.user, 'members.view.all') ||
         (requireCapability(session.user, 'portal.access') && agreement.member_id === session.user.id)
       if (!canManage) {
         return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      }
+      const existingAgr = await prisma.coachNote.findUnique({ where: { id: agreement.id } }).catch(() => null)
+      if (existingAgr && (existingAgr.authorId !== 'CONSENT_AGREEMENT' || (isMemberCaller && existingAgr.memberId !== session.user.id))) {
+        return NextResponse.json({ error: 'Forbidden: Cannot overwrite protected record.' }, { status: 403 })
       }
 
       const serialized = JSON.stringify(agreement)
@@ -304,12 +317,19 @@ export async function POST(req: NextRequest) {
     if (action === 'UPSERT_BOOKING') {
       const { booking } = body
       if (!booking?.id) return NextResponse.json({ error: 'Missing booking.id' }, { status: 400 })
+      if (!isValidNamespaceId(booking.id, ['bk_', 'bkg_', 'trial_'])) {
+        return NextResponse.json({ error: 'Invalid booking id namespace.' }, { status: 400 })
+      }
       if (
         !requireCapability(session.user, 'classes.book_member') &&
         !requireCapability(session.user, 'leads.manage') &&
         !requireCapability(session.user, 'classes.manage.all')
       ) {
         return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      }
+      const existingBk = await prisma.coachNote.findUnique({ where: { id: booking.id } }).catch(() => null)
+      if (existingBk && existingBk.authorId !== 'TRIAL_BOOKING') {
+        return NextResponse.json({ error: 'Forbidden: Cannot overwrite protected record.' }, { status: 403 })
       }
 
       const serialized = JSON.stringify(booking)
@@ -332,12 +352,19 @@ export async function POST(req: NextRequest) {
     if (action === 'DELETE_BOOKING') {
       const { bookingId } = body
       if (!bookingId) return NextResponse.json({ error: 'Missing bookingId' }, { status: 400 })
+      if (!isValidNamespaceId(bookingId, ['bk_', 'bkg_', 'trial_'])) {
+        return NextResponse.json({ error: 'Invalid booking id namespace.' }, { status: 400 })
+      }
       if (
         !requireCapability(session.user, 'classes.book_member') &&
         !requireCapability(session.user, 'leads.manage') &&
         !requireCapability(session.user, 'classes.manage.all')
       ) {
         return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      }
+      const existingDelBk = await prisma.coachNote.findUnique({ where: { id: bookingId } }).catch(() => null)
+      if (existingDelBk && existingDelBk.authorId !== 'TRIAL_BOOKING') {
+        return NextResponse.json({ error: 'Forbidden: Cannot delete protected record.' }, { status: 403 })
       }
 
       const tombstone = JSON.stringify({
@@ -377,6 +404,13 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
       }
       if (!entry?.id) return NextResponse.json({ error: 'Missing entry.id' }, { status: 400 })
+      if (hasReservedCoachNotePrefix(entry.id) || !isValidNamespaceId(entry.id, ['acc_'])) {
+        return NextResponse.json({ error: 'Invalid access log id namespace.' }, { status: 400 })
+      }
+      const existingAcc = await prisma.coachNote.findUnique({ where: { id: entry.id } }).catch(() => null)
+      if (existingAcc && existingAcc.authorId !== 'ACCESS_LOG') {
+        return NextResponse.json({ error: 'Forbidden: Cannot overwrite protected record.' }, { status: 403 })
+      }
       const serialized = JSON.stringify(entry)
       await prisma.coachNote.upsert({
         where: { id: entry.id },

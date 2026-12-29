@@ -111,6 +111,19 @@ export async function POST(req: NextRequest) {
           ? body.clientId.trim()
           : null
 
+      // Prevent general trainers from reassigning/poaching another trainer's client
+      if (targetClientId && !['HEAD_TRAINER', 'OWNER', 'OWNER_ADMIN'].includes(roleSlug)) {
+        const existingClient = await prisma.member
+          .findUnique({ where: { id: targetClientId }, select: { assignedTrainerId: true } })
+          .catch(() => null)
+        if (existingClient?.assignedTrainerId && existingClient.assignedTrainerId !== user.id) {
+          return NextResponse.json(
+            { error: 'Forbidden: Client is already assigned to another trainer.' },
+            { status: 403 }
+          )
+        }
+      }
+
       const progId = generateCuid('prog_custom')
       const parseRepRange = (raw: unknown): { repsMin: number; repsMax: number; repRange: string } => {
         const str = String(raw ?? '10').trim()

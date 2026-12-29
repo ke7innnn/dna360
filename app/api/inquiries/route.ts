@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from '@/lib/server-auth'
+import { hit } from '@/lib/rate-limit'
 import { localDateOffset } from '@/lib/dates'
 
 const CRM_STAFF_ROLES = new Set([
@@ -75,6 +76,20 @@ export async function POST(req: NextRequest) {
 
     const { session: callerSession } = await getServerSession(req).catch(() => ({ session: null }))
     const callerIsCrmStaff = isCrmStaff(callerSession?.user)
+
+    if (!callerIsCrmStaff) {
+      const clientIp =
+        req.headers.get('x-forwarded-for')?.split(',')[0].trim() ||
+        req.headers.get('x-real-ip') ||
+        '127.0.0.1'
+      const rate = await hit(`inquiries_ip:${clientIp}`, 10, 15 * 60 * 1000)
+      if (!rate.allowed) {
+        return NextResponse.json(
+          { error: 'Too many inquiries submitted. Please try again shortly.' },
+          { status: 429, headers: { 'Retry-After': String(rate.retryAfterSec) } }
+        )
+      }
+    }
 
     let inquiryId = `lead_supa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
     if (callerIsCrmStaff && typeof body.id === 'string' && body.id.startsWith('lead_')) {

@@ -210,7 +210,41 @@ function ensurePrismaHydration() {
       const [dbPrograms, dbMetrics, dbNotes, dbChecks] = await Promise.all([
         prisma.memberProgram.findMany({ orderBy: { startDate: 'desc' }, take: 200 }).catch(() => []),
         prisma.bodyMetric.findMany({ orderBy: { recordedAt: 'desc' }, take: 500 }).catch(() => []),
-        prisma.coachNote.findMany({ where: { NOT: { authorId: { startsWith: 'SYSTEM_' } } }, orderBy: { createdAt: 'desc' }, take: 300 }).catch(() => []),
+        prisma.coachNote
+          .findMany({
+            where: {
+              authorId: {
+                notIn: [
+                  'AUTH_CREDENTIAL',
+                  'AUTH_OTP',
+                  'CLUB_CONFIG',
+                  'ACCESS_LOG',
+                  'CONSENT_AGREEMENT',
+                  'TRIAL_BOOKING',
+                  'CRM_INQUIRY',
+                  'FREEZE_REQUEST',
+                  'MEMBER_MOOD',
+                  'COACHING_PREF',
+                  'RAZORPAY_ORDER',
+                  'ADMS_HEARTBEAT',
+                  'ADMS_CMD_PENDING',
+                  'ADMS_CMD_SENT',
+                  'ADMS_CMD_DONE',
+                  'SYSTEM_AUDIT',
+                ],
+              },
+              NOT: [
+                { authorId: { startsWith: 'SYSTEM_' } },
+                { id: { startsWith: 'auth_' } },
+                { id: { startsWith: 'cfg_' } },
+                { id: { startsWith: 'rzp_' } },
+                { id: { startsWith: 'adms_' } },
+              ],
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 300,
+          })
+          .catch(() => []),
         prisma.formCheck.findMany({ orderBy: { createdAt: 'desc' }, take: 200 }).catch(() => []),
       ])
       for (const mp of dbPrograms) {

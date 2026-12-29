@@ -597,11 +597,14 @@ export async function DELETE(req: NextRequest) {
       })
       if (!session) throw new Error('Session not found')
 
-      // Cutoff check: 4 hours before class (unless admin override)
+      // Cutoff check: cannot cancel after start or within 4 hours of start (unless admin override)
       if (!isAdminOverride) {
         const start = sessionStartDate(session.date, session.startTime)
         const hoursUntil = (start.getTime() - Date.now()) / (1000 * 60 * 60)
-        if (hoursUntil < 4 && hoursUntil > 0) {
+        if (hoursUntil <= 0) {
+          throw new Error('This class has already started or ended and cannot be cancelled.')
+        }
+        if (hoursUntil < 4) {
           throw new Error('Cancellations are locked within 4 hours of class start time.')
         }
       }
@@ -658,8 +661,8 @@ export async function DELETE(req: NextRequest) {
       }
 
       if (wasConfirmed) {
-        // Promote next waitlisted member if any
-        const nextInWaitlist = await tx.classBooking.findFirst({
+        // Promote first eligible waitlisted member (for Pilates, skip candidates with 0 credits left)
+        const waitlistCandidates = await tx.classBooking.findMany({
           where: {
             sessionId,
             status: 'waitlisted',
@@ -670,12 +673,12 @@ export async function DELETE(req: NextRequest) {
           ],
         })
 
-        if (nextInWaitlist) {
-          // Deduct Pilates credit from the promoted member when confirming their seat
+        let promotedBooking: any = null
+        for (const candidate of waitlistCandidates) {
           if (session.category === 'reformer_pilates') {
             const promotedPilatesMs = await tx.membership.findFirst({
               where: {
-                memberId: nextInWaitlist.memberId,
+                memberId: candidate.memberId,
                 status: 'active',
                 OR: [
                   { category: 'reformer_pilates' },
@@ -685,26 +688,33 @@ export async function DELETE(req: NextRequest) {
               },
               orderBy: { expiryDate: 'desc' },
             })
-            if (promotedPilatesMs) {
-              await tx.membership.updateMany({
-                where: { id: promotedPilatesMs.id, sessionsRemaining: { gt: 0 } },
-                data: {
-                  sessionsRemaining: { decrement: 1 },
-                  sessionsConsumed: { increment: 1 },
-                },
-              })
+            if (!promotedPilatesMs) {
+              continue
+            }
+            const dec = await tx.membership.updateMany({
+              where: { id: promotedPilatesMs.id, sessionsRemaining: { gt: 0 } },
+              data: {
+                sessionsRemaining: { decrement: 1 },
+                sessionsConsumed: { increment: 1 },
+              },
+            })
+            if (dec.count === 0) {
+              continue
             }
           }
 
-          // Promote waitlisted member to confirmed
           await tx.classBooking.update({
-            where: { id: nextInWaitlist.id },
+            where: { id: candidate.id },
             data: {
               status: 'confirmed',
               waitlistPosition: null,
             },
           })
+          promotedBooking = candidate
+          break
+        }
 
+        if (promotedBooking) {
           const newWaitlistCount = Math.max(0, session.waitlistCount - 1)
           await tx.classSession.update({
             where: { id: session.id },
@@ -729,7 +739,7 @@ export async function DELETE(req: NextRequest) {
             })
           }
 
-          return { message: 'Booking cancelled. Spot promoted to next waitlisted member.' }
+          return { message: 'Booking cancelled. Spot promoted to next eligible waitlisted member.' }
         } else {
           // Free spot
           const newBookedCount = Math.max(0, session.bookedCount - 1)

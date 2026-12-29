@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import crypto from 'crypto'
+import { INTERNAL_ADMS_FORWARD_TOKEN } from '@/lib/essl-adms-auth'
 import { SEEDED_USERS } from '@/lib/auth'
 import { SEEDED_MEMBERS, normalizeMember } from '@/lib/members'
 import { evaluateCheckIn } from '@/lib/checkin'
@@ -63,10 +65,10 @@ export async function GET(req: NextRequest) {
     status: 'ok',
     service: 'DNA 360 eSSL Direct Cloud ADMS + eBioServer-New Door Webhook',
     protocol: 'Zero-PC ADMS (/iclock) + SOAP 1.1 Webservice.asmx + Real-Time JSON/XML Push',
-    deviceCode: cfg.deviceCode,
+    deviceConfigured: Boolean(cfg.deviceCode),
     locationCode: cfg.locationCode,
     autoUnlockOnQrVerify: cfg.autoUnlockOnQrVerify,
-    admsStatus,
+    admsOnline: Boolean(admsStatus.online),
     timestamp: new Date().toISOString(),
   })
 }
@@ -134,27 +136,52 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Verify shared secret strictly when configured (fail closed on missing header)
-    const headerSecret =
-      req.headers.get('x-essl-secret') ||
-      req.headers.get('x-api-key') ||
-      req.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
-      req.nextUrl.searchParams.get('secret') ||
-      req.nextUrl.searchParams.get('key') ||
-      payload.secret ||
-      payload.webhookSecret ||
-      payload.apiKey ||
-      payload.Password
-
-    const expectedSecret = process.env.ESSL_WEBHOOK_SECRET || cfg.webhookSecret
-    if (
-      expectedSecret &&
-      (!headerSecret || (headerSecret !== expectedSecret && headerSecret !== cfg.password))
-    ) {
-      return NextResponse.json(
-        { error: 'Unauthorized eSSL webhook signature or secret' },
-        { status: 401 }
+    // Verify shared secret strictly (fail closed in production unless validated internal ADMS forward)
+    const internalTokenHeader = req.headers.get('x-internal-adms-token') || ''
+    const isVerifiedInternalAdms =
+      internalTokenHeader.length === INTERNAL_ADMS_FORWARD_TOKEN.length &&
+      crypto.timingSafeEqual(
+        Buffer.from(internalTokenHeader, 'utf8'),
+        Buffer.from(INTERNAL_ADMS_FORWARD_TOKEN, 'utf8')
       )
+
+    if (!isVerifiedInternalAdms) {
+      const headerSecret =
+        req.headers.get('x-essl-secret') ||
+        req.headers.get('x-api-key') ||
+        req.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
+        req.nextUrl.searchParams.get('secret') ||
+        req.nextUrl.searchParams.get('key') ||
+        payload.secret ||
+        payload.webhookSecret ||
+        payload.apiKey ||
+        payload.Password
+
+      const expectedSecret = process.env.ESSL_WEBHOOK_SECRET || cfg.webhookSecret
+      if (!expectedSecret) {
+        if (process.env.NODE_ENV === 'production') {
+          return NextResponse.json(
+            { error: 'Unauthorized: ESSL_WEBHOOK_SECRET is not configured.' },
+            { status: 401 }
+          )
+        }
+      } else {
+        const matchesSecret =
+          typeof headerSecret === 'string' &&
+          headerSecret.length === expectedSecret.length &&
+          crypto.timingSafeEqual(Buffer.from(headerSecret, 'utf8'), Buffer.from(expectedSecret, 'utf8'))
+        const matchesLegacyPwd =
+          Boolean(cfg.password) &&
+          typeof headerSecret === 'string' &&
+          headerSecret.length === cfg.password.length &&
+          crypto.timingSafeEqual(Buffer.from(headerSecret, 'utf8'), Buffer.from(cfg.password, 'utf8'))
+        if (!matchesSecret && !matchesLegacyPwd) {
+          return NextResponse.json(
+            { error: 'Unauthorized eSSL webhook signature or secret' },
+            { status: 401 }
+          )
+        }
+      }
     }
 
     // Normalize fields across eSSL eBioServer-New payload formats
