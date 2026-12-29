@@ -70,6 +70,14 @@ export interface AuthUser {
   role: RoleDefinition
   /** The real designation from the org chart */
   designation?: StaffDesignation | string
+  /** Official HR biometric register SR NO (1..32) */
+  srNo?: number
+  /** Canonical employee code (e.g. EMP-001) */
+  employeeCode?: string
+  /** Collision-free eSSL biometric terminal PIN (e.g. 9001..9032) */
+  biometricPin?: string
+  /** 12-digit EPFO UAN / PF Number (null when pending) */
+  pfNumber?: string | null
   branchId: string
   branches: Branch[]
   status: 'active' | 'suspended' | 'invited' | 'inactive'

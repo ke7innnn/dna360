@@ -78,6 +78,25 @@ export default function StaffSelfServiceProfilePage() {
             <p className="font-ui text-xs text-[var(--muted)] uppercase tracking-wider font-semibold">
               {designation} · Role: {user?.role?.slug || 'staff'}
             </p>
+            {(user?.employeeCode || user?.biometricPin || user?.pfNumber) && (
+              <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] font-mono">
+                {user.employeeCode && (
+                  <span className="px-2 py-0.5 rounded bg-[var(--surface-2)] border border-[var(--line)] text-[var(--ink-2)]">
+                    Code: {user.employeeCode}
+                  </span>
+                )}
+                {user.biometricPin && (
+                  <span className="px-2 py-0.5 rounded bg-[var(--accent-soft)] border border-[rgba(59,130,246,0.3)] text-[var(--accent)]">
+                    eSSL PIN: {user.biometricPin}
+                  </span>
+                )}
+                {user.pfNumber && (
+                  <span className="px-2 py-0.5 rounded bg-[var(--surface-2)] border border-[var(--line)] text-[var(--muted)]">
+                    PF: {user.pfNumber}
+                  </span>
+                )}
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-[var(--ink-2)]">
               <span className="inline-flex items-center gap-1.5 break-all">
                 <Mail className="w-3.5 h-3.5 text-[var(--muted)] shrink-0" />

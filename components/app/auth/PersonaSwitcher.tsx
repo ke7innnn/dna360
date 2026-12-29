@@ -63,7 +63,7 @@ export default function PersonaSwitcher({ compact = false }: { compact?: boolean
       'usr_staff_10',
       'usr_staff_03',
       'usr_staff_05',
-      'usr_staff_11',
+      'usr_staff_14',
       'usr_staff_15',
       'usr_staff_17',
       'mem_001',

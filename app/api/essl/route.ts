@@ -5,6 +5,7 @@ import { requireCapability } from '@/lib/auth'
 import { hit } from '@/lib/rate-limit'
 import { toLocalDateStr } from '@/lib/dates'
 import { SEEDED_MEMBERS } from '@/lib/members'
+import { getProductionBiometricStaff } from '@/lib/auth'
 import { evaluateCheckIn } from '@/lib/checkin'
 import {
   DEFAULT_ESSL_CONFIG,
@@ -119,6 +120,54 @@ export async function POST(req: NextRequest) {
       requireCapability(session.user, 'checkin.operate') ||
       requireCapability(session.user, 'settings.manage') ||
       requireCapability(session.user, 'members.edit')
+
+    const canSyncStaffBiometrics =
+      isStaffGateOperator ||
+      requireCapability(session.user, 'staff.manage') ||
+      (session.user.role?.slug || '').toLowerCase() === 'hr_head'
+
+    // 0. SYNC_ALL_STAFF — Push all 32 official production employees to eSSL x 2008 ADMS terminal
+    if (action === 'SYNC_ALL_STAFF') {
+      if (!canSyncStaffBiometrics) {
+        return NextResponse.json(
+          { error: 'Forbidden: Owner, HR Head, or gate operator access required to sync employees.' },
+          { status: 403 }
+        )
+      }
+      const todayStr = toLocalDateStr()
+      const staffList = getProductionBiometricStaff().filter((s) => s.status === 'active' && s.biometricPin)
+      const targetDevices = [cfg.deviceCode, cfg.secondaryDeviceCode].filter(Boolean) as string[]
+
+      for (const s of staffList) {
+        const cmd = buildAdmsUserSyncCommand({
+          memberCode: s.biometricPin!,
+          name: s.name,
+          expiryFrom: todayStr,
+          expiryTo: '2099-12-31',
+        })
+        for (const sn of targetDevices) {
+          await queueAdmsCommandPersistent(sn, cmd)
+        }
+      }
+
+      return NextResponse.json({
+        success: true,
+        action: 'SYNC_ALL_STAFF',
+        syncedCount: staffList.length,
+        devices: targetDevices,
+        staff: staffList.map((s) => ({
+          srNo: s.srNo,
+          id: s.id,
+          name: s.name,
+          employeeCode: s.employeeCode,
+          biometricPin: s.biometricPin,
+          pfNumber: s.pfNumber || null,
+          designation: s.designation,
+          role: s.role.slug,
+          requiresLogin: s.requires_login,
+        })),
+      })
+    }
 
     // 1. UNLOCK_DOOR — Allowed for staff gate operators OR an authenticated active member checking in
     if (action === 'UNLOCK_DOOR') {
@@ -437,6 +486,22 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      // Also push all 32 active production employees with collision-free 9001..9032 PINs
+      const staffTargets = getProductionBiometricStaff().filter(
+        (s) => s.status === 'active' && s.biometricPin
+      )
+      for (const s of staffTargets) {
+        await queueAdmsCommandPersistent(
+          cfg.deviceCode,
+          buildAdmsUserSyncCommand({
+            memberCode: s.biometricPin!,
+            name: s.name,
+            expiryFrom: todayStr,
+            expiryTo: '2099-12-31',
+          })
+        )
+      }
+
       const updatedCfg: EsslConfig = {
         ...cfg,
         lastSyncAt: new Date().toISOString(),
@@ -462,6 +527,7 @@ export async function POST(req: NextRequest) {
         success: true,
         action: 'SYNC_ALL_MEMBERS',
         syncedCount: syncTargets.length,
+        syncedStaffCount: staffTargets.length,
         lastSyncAt: updatedCfg.lastSyncAt,
         soap: lastSoap,
       })

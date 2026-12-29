@@ -362,6 +362,10 @@ export async function middleware(req: NextRequest) {
           allowed: new Set(['owner', 'owner_admin', 'hr_head', 'marketing_head', 'sales_head']),
         },
         {
+          prefixes: ['/settings/roles'],
+          allowed: new Set(['owner', 'owner_admin', 'hr_head']),
+        },
+        {
           prefixes: ['/settings'],
           allowed: new Set(['owner', 'owner_admin']),
         },

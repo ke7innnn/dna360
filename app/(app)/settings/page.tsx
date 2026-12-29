@@ -48,6 +48,7 @@ export default function SettingsPage() {
   const [esslConfig, setEsslConfig] = useState<EsslConfig>(getEsslConfig())
   const [esslTestingDoor, setEsslTestingDoor] = useState(false)
   const [esslSyncingMembers, setEsslSyncingMembers] = useState(false)
+  const [esslSyncingStaff, setEsslSyncingStaff] = useState(false)
   const [esslCheckingStatus, setEsslCheckingStatus] = useState(false)
   const [admsStatus, setAdmsStatus] = useState<{
     online: boolean
@@ -269,8 +270,8 @@ export default function SettingsPage() {
         const updated = { ...esslConfig, lastSyncAt: data.lastSyncAt }
         saveEsslConfig(updated)
         setEsslConfig(updated)
-        toast.success(`Synced ${data.syncedCount} Active Members to eSSL Door`, {
-          description: 'UpdateEmployeewithExpiryDates provisioned for Powai active & grace-period roster.',
+        toast.success(`Synced ${data.syncedCount} Active Members${data.syncedStaffCount ? ` + ${data.syncedStaffCount} Staff` : ''} to eSSL Door`, {
+          description: 'Active members & production employees queued for Powai eSSL x 2008 terminal.',
         })
       } else {
         toast.error('Member Sync Error', {
@@ -281,6 +282,35 @@ export default function SettingsPage() {
       toast.error('Sync request failed', { description: err?.message })
     } finally {
       setEsslSyncingMembers(false)
+    }
+  }
+
+  const handleSyncAllStaffToEssl = async () => {
+    setEsslSyncingStaff(true)
+    try {
+      saveEsslConfig(esslConfig)
+      const res = await fetch('/api/essl', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'SYNC_ALL_STAFF',
+          configOverride: esslConfig,
+        }),
+      })
+      const data = await res.json()
+      if (res.ok && data.success) {
+        toast.success(`Queued ${data.syncedCount} Employees to eSSL Door`, {
+          description: `PINs 9001–9032 synced to ${esslConfig.deviceCode}.`,
+        })
+      } else {
+        toast.error('Employee Sync Error', {
+          description: data.error || 'Could not sync production employee roster.',
+        })
+      }
+    } catch (err: any) {
+      toast.error('Employee sync failed', { description: err?.message })
+    } finally {
+      setEsslSyncingStaff(false)
     }
   }
 
@@ -853,6 +883,16 @@ export default function SettingsPage() {
                     icon={<RefreshCw className="w-3.5 h-3.5" />}
                   >
                     Sync Active Members to Door
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    loading={esslSyncingStaff}
+                    onClick={handleSyncAllStaffToEssl}
+                    icon={<RefreshCw className="w-3.5 h-3.5" />}
+                  >
+                    Sync 32 Employees to Door
                   </Button>
                 </div>
               </div>

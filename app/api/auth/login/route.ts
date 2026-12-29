@@ -76,31 +76,43 @@ export async function POST(req: NextRequest) {
     let mustChangePassword = false
     let matchedUser: any = null
 
-    // 1. Check Staff Directory by Full Name, Email, or Phone
+    // 1. Check Staff Directory by Full Name, Email, Employee Code, or unique personal Phone
+    const SHARED_DESK_PHONES = new Set(['+919324462384', '+918422824228', '9324462384', '8422824228'])
     const STAFF_ALIASES: Record<string, string> = {
-      'jateen kadam': 'jateen gaonkar',
+      'jateen gaonkar': 'jateen gaokar',
+      'jateen kadam': 'jateen gaokar',
       'aditya shinde': 'aditya sarmalkar',
       'vaibhav pawar': 'vaibhav gawade',
-      'hussain shaikh': 'mohd hussain ansari',
-      'nisha jadhav': 'nisha yadav',
+      'mohd hussain ansari': 'hussain ansari',
+      'hussain shaikh': 'hussain ansari',
       'liladhar gaikwad': 'liladhar kahiram mestry',
       'suresh patil': 'suresh jivanvar',
-      'pallavi': 'pallavi more',
+      'kishun safi': 'kisan safi',
+      'dashrath lolam': 'dasharath lolam',
+      'pandurang sankpal': 'pandurang sakpal',
     }
     const resolvedStaffQuery = STAFF_ALIASES[cleanId] || cleanId
 
     matchedUser = SEEDED_USERS.find((u) => {
       const uName = (u.name || '').toLowerCase().replace(/\s+/g, ' ').trim()
       const uEmail = (u.email || '').toLowerCase().trim()
+      const uEmpCode = (u.employeeCode || '').toLowerCase().trim()
       const uPhone = (u.phone || '').trim()
+      const isSharedDeskPhone = SHARED_DESK_PHONES.has(uPhone) || SHARED_DESK_PHONES.has(cleanPhone) || SHARED_DESK_PHONES.has(identifier)
       return (
         uName === cleanId ||
         uName === resolvedStaffQuery ||
-        uEmail === cleanId ||
-        uPhone === cleanPhone ||
-        uPhone === identifier
+        (Boolean(uEmail) && uEmail === cleanId) ||
+        (Boolean(uEmpCode) && uEmpCode === cleanId) ||
+        (!isSharedDeskPhone && (uPhone === cleanPhone || uPhone === identifier))
       )
     })
+
+    // Immediately block inactive/suspended or biometric-only (requires_login: false) staff
+    if (matchedUser && (matchedUser.status !== 'active' || matchedUser.requires_login === false)) {
+      const attempt = await recordFailedAttempt(cleanId, clientIp)
+      return genericFailure(attempt.isLocked, attempt.isLocked ? 900 : 0)
+    }
 
     // 2. Check Member Directory by Full Name, Email, Phone, or Member Code (Prisma first in live DB)
     if (!matchedUser) {

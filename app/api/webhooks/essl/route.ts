@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { SEEDED_USERS } from '@/lib/auth'
 import { SEEDED_MEMBERS, normalizeMember } from '@/lib/members'
 import { evaluateCheckIn } from '@/lib/checkin'
 import { validateAndConsumeQrToken } from '@/lib/qr-security'
@@ -249,6 +250,135 @@ export async function POST(req: NextRequest) {
     }
 
     const q = lookupKey.toLowerCase()
+    const isExitPunch = String(payload.Direction || payload.direction || '').toUpperCase() === 'OUT'
+
+    // 0. Check Production Staff / Biometric Employee Roster first (non-QR punches)
+    if (!rawIdentifier.startsWith('DNA360:')) {
+      const matchedStaff = SEEDED_USERS.find(
+        (u) =>
+          u.type === 'STAFF' &&
+          (u.biometricPin === lookupKey ||
+            (u.employeeCode && u.employeeCode.toLowerCase() === q) ||
+            (u.pfNumber && u.pfNumber === lookupKey) ||
+            u.id.toLowerCase() === q)
+      )
+
+      if (matchedStaff) {
+        const staffGateName =
+          deviceCode === cfg.secondaryDeviceCode
+            ? `Gate 2 - Steam & Locker (${deviceCode})`
+            : `Gate 1 - Main eSSL Door (${deviceCode})`
+        const staffActive = matchedStaff.status === 'active'
+        const staffCode = matchedStaff.employeeCode || matchedStaff.biometricPin || matchedStaff.id
+
+        if (isExitPunch) {
+          const exitEntry: AccessLogEntry = {
+            id: `acc_essl_staff_out_${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            memberId: matchedStaff.id,
+            memberName: `${matchedStaff.name} (Staff · ${matchedStaff.designation || 'Employee'})`,
+            memberPhone: matchedStaff.phone,
+            memberCode: staffCode,
+            gateId: deviceCode === cfg.secondaryDeviceCode ? 'gate_pow_02' : 'gate_pow_01',
+            gateName: staffGateName,
+            scanType,
+            decision: 'GRANTED',
+            reason: `Staff Exit Check-Out (${deviceCode})${matchedStaff.pfNumber ? ` · PF ${matchedStaff.pfNumber}` : ''}`,
+          }
+          await prisma.coachNote
+            .upsert({
+              where: { id: exitEntry.id },
+              create: {
+                id: exitEntry.id,
+                authorId: 'ACCESS_LOG',
+                memberId: matchedStaff.id,
+                body: JSON.stringify(exitEntry),
+              },
+              update: { body: JSON.stringify(exitEntry) },
+            })
+            .catch(() => {})
+
+          return NextResponse.json({
+            StatusCode: '200',
+            Message: 'Success',
+            status: 'exit_recorded',
+            userType: 'STAFF',
+            direction: 'OUT',
+            doorUnlocked: false,
+            employeeId: matchedStaff.id,
+            employeeCode: staffCode,
+            employeeName: matchedStaff.name,
+            deviceCode,
+            reason: exitEntry.reason,
+          })
+        }
+
+        let soapResult = null
+        if (staffActive) {
+          await queueAdmsCommandPersistent(deviceCode, 'AC_UNLOCK')
+          soapResult = await esslUnlockDoor(deviceCode, cfg, { skipMemoryQueue: true })
+        } else {
+          await queueAdmsCommandPersistent(
+            deviceCode,
+            buildAdmsBlockCommand(matchedStaff.biometricPin || staffCode, 'Block')
+          )
+          soapResult = await esslBlockUnblockMember(
+            matchedStaff.biometricPin || staffCode,
+            'Block',
+            deviceCode,
+            cfg
+          )
+        }
+
+        const staffLog: AccessLogEntry = {
+          id: `acc_essl_staff_${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          memberId: matchedStaff.id,
+          memberName: `${matchedStaff.name} (Staff · ${matchedStaff.designation || 'Employee'})`,
+          memberPhone: matchedStaff.phone,
+          memberCode: staffCode,
+          gateId: deviceCode === cfg.secondaryDeviceCode ? 'gate_pow_02' : 'gate_pow_01',
+          gateName: staffGateName,
+          scanType,
+          decision: staffActive ? 'GRANTED' : 'DENIED_EXPIRED',
+          reason: staffActive
+            ? `Staff Biometric Entry · ${matchedStaff.designation || 'Employee'}${matchedStaff.pfNumber ? ` · PF ${matchedStaff.pfNumber}` : ''} (${deviceCode})`
+            : `Staff Account ${matchedStaff.status.toUpperCase()} · Door Locked`,
+        }
+
+        await prisma.coachNote
+          .upsert({
+            where: { id: staffLog.id },
+            create: {
+              id: staffLog.id,
+              authorId: 'ACCESS_LOG',
+              memberId: matchedStaff.id,
+              body: JSON.stringify(staffLog),
+            },
+            update: { body: JSON.stringify(staffLog) },
+          })
+          .catch(() => {})
+
+        return NextResponse.json({
+          StatusCode: '200',
+          Message: 'Success',
+          status: staffActive ? 'granted' : 'denied',
+          userType: 'STAFF',
+          decision: staffLog.decision,
+          doorUnlocked: staffActive,
+          employeeId: matchedStaff.id,
+          employeeCode: staffCode,
+          biometricPin: matchedStaff.biometricPin || null,
+          employeeName: matchedStaff.name,
+          designation: matchedStaff.designation || null,
+          pfNumber: matchedStaff.pfNumber || null,
+          deviceCode,
+          reason: staffLog.reason,
+          soapCommandResult: soapResult,
+        })
+      }
+    }
+
     const numericSuffix = q.replace(/\D/g, '')
     const codeYearSuffix =
       numericSuffix.length === 6 && /^(2\d)(\d{4})$/.test(numericSuffix)
@@ -386,7 +516,6 @@ export async function POST(req: NextRequest) {
     }
 
     // Check if this is an EXIT (check-out) punch — log cleanly without re-unlocking entry door or double-counting streak
-    const isExitPunch = String(payload.Direction || payload.direction || '').toUpperCase() === 'OUT'
     if (isExitPunch) {
       const exitEntry: AccessLogEntry = {
         id: `acc_essl_out_${Date.now()}`,
