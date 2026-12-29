@@ -3,8 +3,9 @@
 import React, { useState, useEffect } from 'react'
 import {
   Search, Bell, LogOut, Settings, User,
-  Building2, Menu, Sparkles,
+  Building2, Menu, Sparkles, ArrowLeft,
 } from 'lucide-react'
+import { usePathname, useRouter } from 'next/navigation'
 import { cn } from '@/lib/utils'
 import { useSidebar } from './Sidebar'
 import { getInitials } from '@/lib/utils'
@@ -297,7 +298,15 @@ import CommandPalette from './CommandPalette'
 export default function TopBar() {
   const { setMobileOpen, collapsed } = useSidebar()
   const { user, logout } = useAuth()
+  const pathname = usePathname()
+  const router = useRouter()
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
+  const showMobileBack = Boolean(
+    pathname &&
+      pathname !== '/overview' &&
+      pathname !== '/front-desk' &&
+      pathname !== '/classes'
+  )
 
   // Listen for ⌘K / Ctrl+K and custom Sidebar trigger
   useEffect(() => {
@@ -345,6 +354,23 @@ export default function TopBar() {
             >
               <Menu className="w-5 h-5" />
             </button>
+
+            {showMobileBack && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== 'undefined' && window.history.length > 1) {
+                    router.back()
+                  } else {
+                    router.push('/overview')
+                  }
+                }}
+                className="md:hidden p-1.5 rounded-[var(--r-sm)] text-[var(--ink-2)] hover:text-white hover:bg-[var(--surface-2)] cursor-pointer shrink-0"
+                aria-label="Go back"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
 
             <LocationBadge />
             <div className="hidden xl:block">
