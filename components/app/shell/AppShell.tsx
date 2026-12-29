@@ -20,7 +20,7 @@ function AppShellInner({
   const pathname = usePathname()
 
   const isAuthRoute = pathname === '/login' || pathname === '/forgot-password'
-  const isMemberRoute = pathname.startsWith('/m')
+  const isMemberRoute = pathname === '/m' || pathname.startsWith('/m/')
 
   // Render minimal mobile wrapper only on auth routes or dedicated mobile member routes (/m)
   if (isAuthRoute || isMemberRoute) {

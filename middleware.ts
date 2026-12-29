@@ -355,6 +355,14 @@ export async function middleware(req: NextRequest) {
         return redirectResponse
       }
     } else if (!pathname.startsWith('/api/')) {
+      // Staff opening the Capacitor mobile app launch URL (/m or /m/*) must route to their staff dashboard
+      if (pathname === '/m' || pathname.startsWith('/m/')) {
+        const staffHome = new URL(getStaffRedirect(session.role_slug), req.url)
+        const redirectResponse = NextResponse.redirect(staffHome, 307)
+        addSecurityHeaders(redirectResponse)
+        return redirectResponse
+      }
+
       // Staff-to-staff page route boundaries
       const STAFF_ROUTE_GUARDS: Array<{ prefixes: string[]; allowed: Set<string> }> = [
         {

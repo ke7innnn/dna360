@@ -39,13 +39,14 @@ export default function LoginForm() {
         redirectParam !== '/login' &&
         redirectParam !== '/'
 
+      const isMemberPath = (p: string) => p === '/m' || p.startsWith('/m/')
       if (isMember) {
         // Members must strictly route to /m (never staff consoles)
-        const dest = isSafe && redirectParam.startsWith('/m') ? redirectParam : '/m'
+        const dest = isSafe && isMemberPath(redirectParam) ? redirectParam : '/m'
         window.location.replace(dest)
       } else {
         const dest =
-          isSafe && redirectParam !== '/m' && !redirectParam.startsWith('/m/') && redirectParam !== '/overview'
+          isSafe && !isMemberPath(redirectParam) && redirectParam !== '/overview'
             ? redirectParam
             : roleDefault
         window.location.replace(dest)
@@ -83,12 +84,13 @@ export default function LoginForm() {
 
       let destination = res.redirectUrl || '/overview'
       if (destination !== '/change-password' && isSafe) {
-        const isMember = destination.startsWith('/m')
+        const isMemberPath = (p: string) => p === '/m' || p.startsWith('/m/')
+        const isMember = isMemberPath(destination)
         if (isMember) {
-          if (redirectParam.startsWith('/m')) {
+          if (isMemberPath(redirectParam)) {
             destination = redirectParam
           }
-        } else if (redirectParam !== '/overview' && !redirectParam.startsWith('/m')) {
+        } else if (redirectParam !== '/overview' && !isMemberPath(redirectParam)) {
           destination = redirectParam
         }
       }
