@@ -237,7 +237,13 @@ export default function MembersPage() {
         <div className="flex-1 min-w-[240px] bg-[var(--surface)] border border-[var(--line)] rounded-full px-3.5 py-2 flex items-center gap-2.5 text-xs text-[var(--ink)]">
           <Search className="w-3.5 h-3.5 text-[var(--ink-3)] shrink-0" />
           <input
-            type="text"
+            type="search"
+            name="dna360_member_directory_filter"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            data-lpignore="true"
+            data-form-type="other"
             value={search}
             onChange={(e) => {
               setSearch(e.target.value)
@@ -246,6 +252,19 @@ export default function MembersPage() {
             placeholder="Search by name, phone or member ID"
             className="bg-transparent border-none outline-none w-full text-xs text-white placeholder:text-[var(--ink-3)]"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('')
+                setPage(1)
+              }}
+              className="text-[var(--ink-3)] hover:text-white transition-colors shrink-0 cursor-pointer"
+              aria-label="Clear search"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         {/* Filter Chips */}
