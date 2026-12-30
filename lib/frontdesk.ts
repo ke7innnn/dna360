@@ -243,22 +243,27 @@ export function recordPosSale(data: Omit<PosSale, 'id' | 'receiptNumber' | 'time
     const grandTotalMinor = lineItems.reduce((s, it) => s + (it.totalMinor || 0), 0)
 
     issueInvoice({
+      invoiceNumber: newSale.receiptNumber,
       memberId: data.customerId || `guest_${Date.now()}`,
       memberName: data.customerName,
       memberPhone: data.customerPhone || '+919820000000',
       items: lineItems,
-      payments: [
-        {
-          id: `pay_${Date.now()}`,
-          mode: (data.paymentMode as any) || 'UPI',
-          amountMinor: grandTotalMinor,
-          recordedAt: new Date().toISOString(),
-        },
-      ],
+      // "Member Account" leaves receivable unpaid on member ledger until settled
+      payments:
+        String(data.paymentMode) === 'Member Account'
+          ? []
+          : [
+              {
+                id: `pay_${Date.now()}`,
+                mode: (data.paymentMode as any) || 'UPI',
+                amountMinor: grandTotalMinor,
+                recordedAt: new Date().toISOString(),
+              },
+            ],
+      notes: 'POS Retail Sale',
       salesRepId: 'usr_frontdesk',
       salesRepName: data.recordedBy || 'Front Desk Staff',
       createdBy: { id: 'usr_frontdesk', name: data.recordedBy || 'Front Desk Staff', role: 'FrontDesk' },
-      invoiceNumber: newSale.receiptNumber,
     })
   } catch (err) {
     console.error('Failed to link POS sale into billing ledger:', err)

@@ -10,9 +10,8 @@ export async function GET(req: NextRequest) {
     const url = new URL(req.url)
     const startDate = url.searchParams.get('startDate') || toLocalDateStr()
     const endDate = url.searchParams.get('endDate') || localDateOffset(14)
-    const memberId = url.searchParams.get('memberId')
-
-    // Viewer identity: only staff may see other members' names / phone numbers
+    const rawMemberIdParam = url.searchParams.get('memberId')
+    // Viewer identity: only staff may see other members' names / phone numbers or booking status
     let viewerId: string | null = null
     let viewerIsStaff = false
     try {
@@ -26,6 +25,7 @@ export async function GET(req: NextRequest) {
     } catch {
       // unauthenticated viewers see anonymised attendee data
     }
+    const memberId = viewerIsStaff ? rawMemberIdParam : viewerId
 
     // 1. Fetch sessions from Supabase
     let sessions = await prisma.classSession.findMany({
@@ -248,7 +248,17 @@ export async function POST(req: NextRequest) {
 
     const { sessionId, useAdjustmentCredit } = body
     const memberId = callerIsMember ? caller.id : body.memberId
-    const isAdminOverride = !callerIsMember && !!body.isAdminOverride
+    const callerRoleSlugPost = String(caller.role?.slug || '').toLowerCase()
+    const callerCapsPost = caller.role?.capabilities || []
+    const canOverrideBook =
+      !callerIsMember &&
+      (callerRoleSlugPost === 'owner' ||
+        callerRoleSlugPost === 'owner_admin' ||
+        callerRoleSlugPost === 'front_desk' ||
+        callerRoleSlugPost === 'head_trainer' ||
+        callerCapsPost.includes('classes.book_member') ||
+        callerCapsPost.includes('classes.manage.all'))
+    const isAdminOverride = canOverrideBook && !!body.isAdminOverride
 
     if (!sessionId || !memberId) {
       return NextResponse.json(
@@ -354,9 +364,11 @@ export async function POST(req: NextRequest) {
         (!m.expiryDate || m.expiryDate >= pilatesGraceCutoff) &&
         /all\s*activities/i.test(m.productName || '')
     )
+    const isTrialClass = /\btrial\b/i.test(session.title || '')
     if (
       session.category === 'reformer_pilates' &&
       !isAdminOverride &&
+      !isTrialClass &&
       !canUseAdjustmentCredit &&
       !eligiblePilatesMs &&
       !hasAllActivitiesPlan
@@ -574,8 +586,18 @@ export async function DELETE(req: NextRequest) {
     const caller = authSession.user as any
     const callerIsMember =
       caller.type === 'MEMBER' || String(caller.role?.slug || '').toUpperCase() === 'MEMBER'
-    // Members can only cancel their own bookings and never use admin override
-    const isAdminOverride = !callerIsMember && !!body.isAdminOverride
+    // Members can only cancel their own bookings and never use admin override; restrict override to class staff
+    const callerRoleSlug = String(caller.role?.slug || '').toLowerCase()
+    const callerCaps = caller.role?.capabilities || []
+    const canOverrideClass =
+      !callerIsMember &&
+      (callerRoleSlug === 'owner' ||
+        callerRoleSlug === 'owner_admin' ||
+        callerRoleSlug === 'front_desk' ||
+        callerRoleSlug === 'head_trainer' ||
+        callerCaps.includes('classes.book_member') ||
+        callerCaps.includes('classes.manage.all'))
+    const isAdminOverride = canOverrideClass && !!body.isAdminOverride
     const memberId = callerIsMember ? caller.id : body.memberId
     if (callerIsMember) {
       if (body.memberId && body.memberId !== caller.id) {
@@ -627,6 +649,10 @@ export async function DELETE(req: NextRequest) {
 
       if (!booking || booking.status === 'cancelled') {
         throw new Error('No active booking found for this session.')
+      }
+      // Security: prevent mismatched bookingId/sessionId from minting free Pilates credits or bypassing cutoff
+      if (booking.sessionId !== sessionId) {
+        throw new Error('Booking does not belong to the specified class session.')
       }
 
       const wasConfirmed = booking.status === 'confirmed'

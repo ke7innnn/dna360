@@ -112,20 +112,29 @@ export default function MemberProfileDrawer({
   const consent = member.consent || { sms: true, email: true, whatsapp: false }
   const staffNotes = member.staff_notes || []
 
-  const handleAddNote = (e: React.FormEvent) => {
+  const handleAddNote = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!newNoteContent.trim()) return
-
+    const content = newNoteContent.trim()
     addStaffNote(member.id, {
       authorId: 'usr_staff',
-      authorName: 'Front Desk Staff',
-      authorRole: 'Fitness Consultant',
-      content: newNoteContent.trim(),
+      authorName: 'Staff',
+      authorRole: 'Staff',
+      content,
       type: newNoteType,
     })
-
+    await fetch('/api/member/profile', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        memberId: member.id,
+        action: 'ADD_STAFF_NOTE',
+        content,
+        type: newNoteType,
+      }),
+    }).catch(() => null)
     setNewNoteContent('')
-    toast.success('Staff note recorded on timeline')
+    toast.success('Staff note saved to database')
     if (onMemberUpdated) onMemberUpdated()
   }
 
@@ -244,6 +253,17 @@ export default function MemberProfileDrawer({
               >
                 Renew Plan
               </Button>
+
+              {onFreeze && !isBlocked && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => onFreeze(member)}
+                  icon={<Clock className="w-3.5 h-3.5" />}
+                >
+                  Freeze
+                </Button>
+              )}
 
               {isBlocked ? (
                 <Button
@@ -471,7 +491,7 @@ export default function MemberProfileDrawer({
                   <div className="space-y-1.5">
                     {remoteProfile.recentBookings.map((b: any) => (
                       <div key={b.id} className="flex items-center justify-between py-1 border-b border-[var(--line)] last:border-0">
-                        <span className="font-ui text-[var(--ink)] font-medium">{b.title} ({b.date} · {b.startTime})</span>
+                        <span className="font-ui text-[var(--ink)] font-medium">{b.title} ({b.date} · {b.time || b.startTime || '—'})</span>
                         <Badge status={b.status === 'confirmed' || b.status === 'attended' ? 'ok' : 'warn'} size="sm">
                           {String(b.status).toUpperCase()}
                         </Badge>

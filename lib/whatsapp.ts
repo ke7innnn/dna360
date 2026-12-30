@@ -16,7 +16,7 @@
  */
 
 import { logAuditEvent } from '@/lib/audit'
-import { maskPhoneNumber } from '@/lib/auth'
+import { maskPhoneNumber } from '@/lib/auth-client'
 
 export type WhatsAppCategory =
   | 'ALL'

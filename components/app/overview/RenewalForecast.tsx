@@ -8,7 +8,13 @@ import { getRenewalForecast, type HorizonForecast } from '@/lib/forecast'
 import { formatINR } from '@/lib/gst'
 
 export default function RenewalForecast() {
-  const [forecasts] = useState<HorizonForecast[]>(() => getRenewalForecast())
+  const [membersTick, setMembersTick] = useState(0)
+  React.useEffect(() => {
+    const onUpdate = () => setMembersTick((t) => t + 1)
+    window.addEventListener('dna360_members_updated', onUpdate)
+    return () => window.removeEventListener('dna360_members_updated', onUpdate)
+  }, [])
+  const forecasts = React.useMemo<HorizonForecast[]>(() => getRenewalForecast(), [membersTick])
   const [selectedScenario, setSelectedScenario] = useState<'low' | 'base' | 'high'>('base')
 
   return (

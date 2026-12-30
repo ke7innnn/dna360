@@ -23,6 +23,10 @@ export async function GET(req: NextRequest) {
       (session.user.role?.slug || '').toUpperCase() === 'MEMBER'
 
     const canManageSettings = requireCapability(session.user, 'settings.manage')
+    const canViewFinanceOrDesk =
+      canManageSettings ||
+      requireCapability(session.user, 'revenue.view') ||
+      requireCapability(session.user, 'checkin.operate')
 
     if (scope === 'all' || scope === 'config' || scope === 'products' || scope === 'roles' || scope === 'frontdesk') {
       const cfgRows = await prisma.coachNote.findMany({
@@ -30,10 +34,14 @@ export async function GET(req: NextRequest) {
       })
       const configs: Record<string, any> = {}
       const sensitiveMemberKeys = new Set(['bank', 'bank_details', 'fd_pos_sales', 'fd_shifts', 'fd_lockers', 'essl_config'])
+      const financeOnlyKeys = new Set(['bank', 'bank_details', 'fd_pos_sales', 'fd_shifts'])
       for (const row of cfgRows) {
         try {
           const cleanKey = row.id.replace(/^cfg_/, '')
           if (isMember && sensitiveMemberKeys.has(cleanKey)) {
+            continue
+          }
+          if (!canViewFinanceOrDesk && financeOnlyKeys.has(cleanKey)) {
             continue
           }
           // Strip plaintext eSSL credentials for any non-settings.manage caller
@@ -52,6 +60,12 @@ export async function GET(req: NextRequest) {
         delete configs.fd_shifts
         delete configs.fd_lockers
         delete configs.essl_config
+      }
+      if (!canViewFinanceOrDesk) {
+        delete configs.bank
+        delete configs.bank_details
+        delete configs.fd_pos_sales
+        delete configs.fd_shifts
       }
       if (!canManageSettings) {
         delete configs.essl_config
@@ -410,6 +424,11 @@ export async function POST(req: NextRequest) {
       const existingAcc = await prisma.coachNote.findUnique({ where: { id: entry.id } }).catch(() => null)
       if (existingAcc && existingAcc.authorId !== 'ACCESS_LOG') {
         return NextResponse.json({ error: 'Forbidden: Cannot overwrite protected record.' }, { status: 403 })
+      }
+      const isMemberAccCaller =
+        session.user.type === 'MEMBER' || String(session.user.role?.slug || '').toUpperCase() === 'MEMBER'
+      if (existingAcc && isMemberAccCaller && existingAcc.memberId !== session.user.id) {
+        return NextResponse.json({ error: 'Forbidden: Cannot overwrite another user access log.' }, { status: 403 })
       }
       const serialized = JSON.stringify(entry)
       await prisma.coachNote.upsert({

@@ -32,6 +32,7 @@ const PUBLIC_EXACT_PATHS = new Set([
   '/apple-icon.png',
   '/googlea0e838429fb94fe1.html',
   '/google8010e534c6855f3d.html',
+  '/api/auth/logout',
   '/api/whatsapp/webhook',
 ])
 
@@ -87,7 +88,8 @@ const STAFF_ONLY_PREFIXES = [
   '/plans',
   '/products',
   '/consent',
-  '/trainers',
+  '/trainers/clients',
+  '/trainers/commission',
   '/my-clients',
   '/schedule',
   '/design-system',
@@ -496,7 +498,7 @@ function addSecurityHeaders(response: NextResponse) {
       "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://www.youtube.com https://www.google.com",
       "frame-ancestors 'none'",
       "base-uri 'self'",
-      "form-action 'self'",
+      "form-action 'self' https://api.razorpay.com https://checkout.razorpay.com",
     ].join('; ')
   )
 }

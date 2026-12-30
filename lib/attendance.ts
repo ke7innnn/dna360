@@ -159,7 +159,8 @@ export function getLiveOccupancy(_branchId?: string): FloorOccupancy {
 
   const ninetyMinsAgo = Date.now() - 90 * 60 * 1000
   const activeOnFloor = todaysLogs.filter(
-    l =>
+    (l) =>
+      !String(l.reason || '').toLowerCase().includes('exit check-out') &&
       (l.decision === 'GRANTED' || l.decision === 'GRANTED_GRACE_PERIOD' || l.decision === 'MANUAL_OVERRIDE') &&
       new Date(l.timestamp).getTime() >= ninetyMinsAgo
   ).length
@@ -234,11 +235,6 @@ export function scanTurnstilePass(query: string, gateId = 'gate_pow_01', scanTyp
     adjustmentCreditsRemaining = result.adjustmentCreditsRemaining || undefined
 
     if (decision === 'GRANTED' || decision === 'GRANTED_GRACE_PERIOD') {
-      updateMember(member.id, {
-        attendance_streak: member.attendance_streak + 1,
-        total_check_ins: member.total_check_ins + 1,
-        last_visit_at: new Date().toISOString(),
-      })
       if (typeof window !== 'undefined') {
         fetch('/api/member/profile', {
           method: 'PATCH',

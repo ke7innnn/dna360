@@ -76,13 +76,25 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // Verify current password if provided and user has a recorded hash
+    // Verify current password if provided and user has a recorded hash; fail closed for Supabase-only voluntary changes
     if (effectiveHash && currentPassword) {
       const isCurrentValid = effectiveHash.startsWith('$2')
         ? await bcrypt.compare(currentPassword, effectiveHash)
         : currentPassword === effectiveHash
 
       if (!isCurrentValid) {
+        return NextResponse.json({ error: 'Current password is incorrect.' }, { status: 400 })
+      }
+    } else if (!user.must_change_password && !effectiveHash && process.env.NODE_ENV !== 'test') {
+      if (!user.email) {
+        return NextResponse.json({ error: 'Unable to verify current password.' }, { status: 400 })
+      }
+      const { supabase } = await import('@/lib/supabase')
+      const { error: sbErr } = await supabase.auth.signInWithPassword({
+        email: user.email,
+        password: currentPassword,
+      })
+      if (sbErr) {
         return NextResponse.json({ error: 'Current password is incorrect.' }, { status: 400 })
       }
     }

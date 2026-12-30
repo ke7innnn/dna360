@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
 
   await recordAdmsHeartbeatPersistent(auth.sn, auth.ip, 'GET /iclock/getrequest')
 
-  const commands = await dequeueAdmsCommandsPersistent(auth.sn, 15)
+  const commands = await dequeueAdmsCommandsPersistent(auth.sn, 10)
   if (commands.length === 0) {
     return new NextResponse('OK\n', {
       status: 200,

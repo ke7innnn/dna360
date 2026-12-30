@@ -337,15 +337,31 @@ export async function acknowledgeAdmsCommandPersistent(
   rawAckBody: string
 ): Promise<void> {
   const sn = normalizeSn(serialNumber)
-  const idMatch = rawAckBody.match(/(?:^|&|\s)ID=(\d+)/i)
-  if (!idMatch?.[1]) return
+  const defaultSn = normalizeSn(DEFAULT_ESSL_CONFIG.deviceCode)
+  const targetSns = Array.from(new Set([sn, defaultSn, '*']))
 
-  const cmdId = idMatch[1]
+  const ackMatches = Array.from(rawAckBody.matchAll(/(?:^|&|\s)ID=(\d+)([^\r\n]*)/gi))
+  if (ackMatches.length === 0) return
+
+  const succeededIds: string[] = []
+  for (const m of ackMatches) {
+    const cmdId = m[1]
+    const rest = m[2] || ''
+    const retMatch = rest.match(/Return=(-?\d+)/i)
+    const retCode = retMatch ? Number(retMatch[1]) : 0
+    if (cmdId && retCode === 0) {
+      succeededIds.push(cmdId)
+    } else if (cmdId && retCode !== 0) {
+      console.warn(`[eSSL ADMS] Command ID=${cmdId} returned error code ${retCode} on SN=${sn}`)
+    }
+  }
+  if (succeededIds.length === 0) return
+
   try {
     await prisma.coachNote.updateMany({
       where: {
-        memberId: sn,
-        sessionId: cmdId,
+        memberId: { in: targetSns },
+        sessionId: { in: succeededIds },
         authorId: { in: [CMD_PENDING_AUTHOR, CMD_SENT_AUTHOR] },
       },
       data: {
@@ -455,12 +471,14 @@ export function buildAdmsUserSyncCommand(member: {
  */
 export function buildAdmsBlockCommand(
   employeeCode: string,
-  action: 'Block' | 'Unblock'
+  action: 'Block' | 'Unblock',
+  expiryTo = '2099-12-31'
 ): string {
   const numericPin = formatAdmsPin(employeeCode)
   if (action === 'Block') {
     return `DATA UPDATE USERINFO PIN=${numericPin}\tGrp=99\tTZ=0000000000000000\tEndDatetime=20200101`
   }
-  return `DATA UPDATE USERINFO PIN=${numericPin}\tGrp=1\tTZ=0000000100000000`
+  const endCompact = expiryTo.slice(0, 10).replace(/-/g, '')
+  return `DATA UPDATE USERINFO PIN=${numericPin}\tGrp=1\tTZ=0000000100000000\tEndDatetime=${endCompact}`
 }
 

@@ -35,9 +35,9 @@ const config: CapacitorConfig = {
     },
   },
   ios: {
-    contentInset: 'always',
+    contentInset: 'never',
     preferredContentMode: 'mobile',
-    scheme: 'DNA 360',
+    scheme: 'dna360',
     backgroundColor: '#070415',
   },
   android: {

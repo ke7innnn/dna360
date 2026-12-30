@@ -3,6 +3,7 @@ import { getServerSession } from '@/lib/server-auth'
 import { hit } from '@/lib/rate-limit'
 import { getStoredInvoices } from '@/lib/billing'
 import { logAuditEvent } from '@/lib/audit'
+import { toLocalDateStr } from '@/lib/dates'
 
 function sanitizeCsvField(value: any): string {
   if (value === null || value === undefined) return '""'
@@ -59,13 +60,24 @@ export async function GET(req: NextRequest) {
       )
     }
 
-    let invoices = getStoredInvoices()
+    const url = new URL(req.url)
+    const monthFilter = url.searchParams.get('month')?.trim() || ''
+
+    let invoices = getStoredInvoices().filter((inv) => inv.status === 'paid' || inv.status === 'partially_paid')
+    if (monthFilter) {
+      invoices = invoices.filter((inv) => String(inv.issueDate || '').startsWith(monthFilter))
+    }
+
     if (process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
       try {
         const { prisma } = await import('@/lib/prisma')
         const dbInvoices = await prisma.invoice.findMany({
+          where: {
+            status: { in: ['paid', 'partially_paid'] },
+            ...(monthFilter ? { issueDate: { startsWith: monthFilter } } : {}),
+          },
           orderBy: { issueDate: 'desc' },
-          take: 2000,
+          take: 10000,
         })
         invoices = dbInvoices.map(i => ({
           invoiceNumber: i.invoiceNumber,
@@ -115,15 +127,18 @@ export async function GET(req: NextRequest) {
       const taxableRupees = (inv.taxableMinor / 100).toFixed(2)
       const cgstRupees = (inv.cgstMinor / 100).toFixed(2)
       const sgstRupees = (inv.sgstMinor / 100).toFixed(2)
+      const totalTaxMinor = (inv.cgstMinor || 0) + (inv.sgstMinor || 0)
+      const derivedRate = inv.taxableMinor > 0 ? Math.round((totalTaxMinor / inv.taxableMinor) * 100) : 5
+      const is18 = derivedRate >= 15
 
       return [
         sanitizeCsvField(inv.invoiceNumber),
         sanitizeCsvField(inv.issueDate),
         sanitizeCsvField(inv.memberName || 'Cash Customer'),
-        sanitizeCsvField('URP'), // Unregistered Person
+        sanitizeCsvField('URP'),
         sanitizeCsvField('27-Maharashtra'),
-        sanitizeCsvField('999723'),
-        sanitizeCsvField('5.0%'),
+        sanitizeCsvField(is18 ? '998361' : '999723'),
+        sanitizeCsvField(is18 ? '18.0%' : '5.0%'),
         sanitizeCsvField(totalRupees),
         sanitizeCsvField(taxableRupees),
         sanitizeCsvField(cgstRupees),
@@ -138,7 +153,7 @@ export async function GET(req: NextRequest) {
       status: 200,
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': `attachment; filename="DNA360_GSTR1_Export_${new Date().toISOString().slice(0, 7)}.csv"`,
+        'Content-Disposition': `attachment; filename="DNA360_GSTR1_Export_${monthFilter || toLocalDateStr().slice(0, 7)}.csv"`,
         'X-RateLimit-Remaining': String(rateLimit.remaining),
       },
     })

@@ -79,7 +79,7 @@ export function startGymProgram(
     memberId: member.id,
     trainerId: null, // Null for self-coached
     coachingMode: 'SELF_COACHED',
-    sourceProgramId: clonedProgId,
+    sourceProgramId: source.id,
     currentVersion: 1,
     snapshot: clonedProgram,
     adaptationPolicy: options?.adaptationPolicy || 'FLEXIBLE',

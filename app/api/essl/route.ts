@@ -120,7 +120,11 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json()
     const { action, configOverride } = body
-    const cfg = await getPersistedEsslConfig(configOverride)
+    // Security: ONLY settings.manage (Owner) can supply configOverride; prevents SSRF & credential exfiltration
+    const allowedOverride = requireCapability(session.user, 'settings.manage')
+      ? configOverride
+      : undefined
+    const cfg = await getPersistedEsslConfig(allowedOverride)
 
     const isStaffGateOperator =
       requireCapability(session.user, 'checkin.operate') ||

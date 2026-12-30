@@ -74,10 +74,15 @@ function hashOtpWithSalt(otp: string, salt: string): string {
 
 function isPersonalReachablePhone(phone: string, type: 'STAFF' | 'MEMBER'): boolean {
   const digits = (phone || '').replace(/\D/g, '')
-  if (digits.length < 10) return false
+  let local10 = digits
+  if (local10.length === 14 && local10.startsWith('0091')) local10 = local10.slice(4)
+  else if (local10.length === 13 && local10.startsWith('910')) local10 = local10.slice(3)
+  else if (local10.length === 12 && local10.startsWith('91')) local10 = local10.slice(2)
+  else if (local10.length === 11 && local10.startsWith('0')) local10 = local10.slice(1)
+  if (local10.length !== 10) return false
   if (type === 'STAFF') {
     const norm = normaliseIndianPhone(phone)
-    if (SHARED_DESK_PHONES.has(phone.trim()) || SHARED_DESK_PHONES.has(norm) || SHARED_DESK_PHONES.has(digits.slice(-10))) {
+    if (SHARED_DESK_PHONES.has(phone.trim()) || SHARED_DESK_PHONES.has(norm) || SHARED_DESK_PHONES.has(local10)) {
       return false
     }
   }

@@ -12,7 +12,7 @@ export default function PermissionMatrix() {
   const { roles, updateRolePermissions, can, user } = useAuth()
   const [hoveredCap, setHoveredCap] = useState<string | null>(null)
 
-  const isOwner = user?.role.slug.toUpperCase() === 'OWNER' || can('roles.assign')
+  const isOwner = ['OWNER', 'OWNER_ADMIN'].includes(user?.role.slug.toUpperCase() || '') || can('roles.assign')
 
   const handleToggle = (role: RoleDefinition, capId: Capability) => {
     if (!isOwner) {
@@ -20,7 +20,7 @@ export default function PermissionMatrix() {
       return
     }
 
-    if (role.slug.toUpperCase() === 'OWNER') {
+    if (['OWNER', 'OWNER_ADMIN'].includes(role.slug.toUpperCase())) {
       toast.info('Owner role retains full unrestricted capabilities')
       return
     }
@@ -103,7 +103,7 @@ export default function PermissionMatrix() {
 
                     {/* Role Checkboxes */}
                     {roles.map((role) => {
-                      const isOwnerRole = role.slug.toUpperCase() === 'OWNER'
+                      const isOwnerRole = ['OWNER', 'OWNER_ADMIN'].includes(role.slug.toUpperCase())
                       const hasCap = isOwnerRole || role.capabilities.includes(cap.id)
 
                       return (

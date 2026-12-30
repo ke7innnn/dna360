@@ -152,14 +152,11 @@ export async function POST(req: NextRequest) {
 
     try {
       const { prisma } = await import('@/lib/prisma')
-      const dbMember = await prisma.member.findFirst({
-        where: {
-          OR: [
-            { id: targetMemberId },
-            ...(memberEmail ? [{ email: { equals: memberEmail, mode: 'insensitive' as const } }] : []),
-          ],
-        },
-      })
+      const dbMember = targetMemberId
+        ? await prisma.member.findUnique({ where: { id: targetMemberId } })
+        : memberEmail
+          ? await prisma.member.findFirst({ where: { email: { equals: memberEmail, mode: 'insensitive' as const } } })
+          : null
 
       const dbTargetId = dbMember?.id || targetMemberId
       if (dbMember) {

@@ -20,7 +20,9 @@ import InvoiceModal from '@/components/app/billing/InvoiceModal'
 import CreateInvoiceModal from '@/components/app/billing/CreateInvoiceModal'
 import CreditNoteModal from '@/components/app/billing/CreditNoteModal'
 import { getInvoices, voidInvoice } from '@/lib/billing'
+import { useAuth } from '@/context/AuthContext'
 import { useRealtimeSync } from '@/hooks/useRealtimeSync'
+import { toLocalDateStr } from '@/lib/dates'
 import { formatINR } from '@/lib/gst'
 import { formatDateTime } from '@/lib/utils'
 import type { TaxInvoice, InvoiceStatus } from '@/types/billing'
@@ -29,6 +31,7 @@ import { cn } from '@/lib/utils'
 
 function BillingPageContent() {
   const searchParams = useSearchParams()
+  const { canRevenue } = useAuth()
   const [invoices, setInvoices] = useState<TaxInvoice[]>([])
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
@@ -238,8 +241,21 @@ function BillingPageContent() {
     },
   ]
 
-  const totalBilled = invoices.reduce((acc, inv) => inv.status === 'paid' ? acc + (inv.grandTotalMinor || 0) : acc, 0)
-  const totalTax = invoices.reduce((acc, inv) => inv.status === 'paid' ? acc + ((inv.cgstMinor || 0) + (inv.sgstMinor || 0)) : acc, 0)
+  const currentMonthPrefix = toLocalDateStr().slice(0, 7)
+  const totalBilled = invoices.reduce(
+    (acc, inv) =>
+      inv.status === 'paid' && String(inv.issueDate || '').startsWith(currentMonthPrefix)
+        ? acc + (inv.grandTotalMinor || 0)
+        : acc,
+    0
+  )
+  const totalTax = invoices.reduce(
+    (acc, inv) =>
+      inv.status === 'paid' && String(inv.issueDate || '').startsWith(currentMonthPrefix)
+        ? acc + ((inv.cgstMinor || 0) + (inv.sgstMinor || 0))
+        : acc,
+    0
+  )
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto select-none">
@@ -260,20 +276,24 @@ function BillingPageContent() {
         }
       />
 
-      {/* 2. Stat Tiles */}
+      {/* 2. Stat Tiles ("The Wall": Revenue & GST tiles strictly gated behind canRevenue) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatTile
-          label="BILLED REVENUE (MTD)"
-          value={formatINR(totalBilled)}
-          unit="PAID"
-          icon={<Receipt className="w-4 h-4 text-[var(--green)]" />}
-        />
-        <StatTile
-          label="GST COLLECTED (MTD)"
-          value={formatINR(totalTax)}
-          unit="5% SAC 999723"
-          icon={<CreditCard className="w-4 h-4 text-[var(--accent)]" />}
-        />
+        {canRevenue && (
+          <>
+            <StatTile
+              label="BILLED REVENUE (MTD)"
+              value={formatINR(totalBilled)}
+              unit="PAID"
+              icon={<Receipt className="w-4 h-4 text-[var(--green)]" />}
+            />
+            <StatTile
+              label="GST COLLECTED (MTD)"
+              value={formatINR(totalTax)}
+              unit="TAX"
+              icon={<CreditCard className="w-4 h-4 text-[var(--accent)]" />}
+            />
+          </>
+        )}
         <StatTile
           label="PAID INVOICES"
           value={invoices.filter((i) => i.status === 'paid').length}

@@ -109,7 +109,7 @@ export async function GET(req: NextRequest) {
           orderBy: { createdAt: 'desc' },
         }))
 
-      if (ptMembership) {
+      if (ptMembership && (!ptMembership.expiryDate || ptMembership.expiryDate >= todayPtStr)) {
         ptBalance = {
           total: ptMembership.sessionsTotal || 0,
           consumed: ptMembership.sessionsConsumed || 0,

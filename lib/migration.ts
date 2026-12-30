@@ -13,7 +13,7 @@
 import type { Member, MembershipRecord, MemberKYC, MarketingConsent } from '@/types/member'
 import type { Entitlement } from '@/types/entitlement'
 import { exTaxToInclusive, DEFAULT_FITNESS_TAX_RATE } from '@/lib/gst'
-import { normalizeIndianPhone } from '@/lib/auth'
+import { normalizeIndianPhone } from '@/lib/auth-client'
 import { logAuditEvent } from '@/lib/audit'
 import { saveMembers, getStoredMembers } from '@/lib/members'
 

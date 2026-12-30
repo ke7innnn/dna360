@@ -49,6 +49,7 @@ import { getProductionBiometricStaff } from '../lib/auth'
 import {
   queueAdmsCommandsBulkPersistent,
   buildAdmsUserSyncCommand,
+  buildAdmsBlockCommand,
   formatAdmsPin,
 } from '../lib/essl-adms-store'
 import { generate659Members, syncMembersFromRemote } from '../lib/members'
@@ -1257,6 +1258,61 @@ async function runTests() {
   assert(
     mwSessRes.status === 200,
     `middleware allows /api/auth/session during mandatory password change (got HTTP ${mwSessRes.status})`
+  )
+
+  // 19. Grandmaster 4-subagent launch simulation regressions
+  const multiPkgMember = {
+    ...seeded659[0],
+    status: 'active' as any,
+    blacklisted: false,
+    active_memberships: [
+      {
+        ...seeded659[0].active_memberships[0],
+        product_name: 'Happy Hours Pilates',
+        access_window: { start: '00:00', end: '00:01' },
+        expiry_date: localDateOffset(60),
+        status: 'active' as const,
+      },
+      {
+        ...seeded659[0].active_memberships[0],
+        product_name: 'Annual Gym Membership Package 1',
+        access_window: null,
+        expiry_date: localDateOffset(120),
+        status: 'active' as const,
+      },
+    ],
+  }
+  const multiPkgCheck = evaluateCheckIn(multiPkgMember)
+  assert(
+    multiPkgCheck.decision === 'GRANTED',
+    'Multi-package member (Happy Hours Pilates + Annual Gym) is GRANTED outside Pilates Happy Hours'
+  )
+
+  const unblockCmd = buildAdmsBlockCommand('DNA-POW-0001', 'Unblock', '2027-06-30')
+  assert(
+    unblockCmd.includes('EndDatetime=20270630') && unblockCmd.includes('Grp=1'),
+    'buildAdmsBlockCommand Unblock resets EndDatetime to clear prior 20200101 lock'
+  )
+
+  const libMembersSrc = fs.readFileSync(path.join(process.cwd(), 'lib/members.ts'), 'utf8')
+  const libWaSrc = fs.readFileSync(path.join(process.cwd(), 'lib/whatsapp.ts'), 'utf8')
+  const libMigSrc = fs.readFileSync(path.join(process.cwd(), 'lib/migration.ts'), 'utf8')
+  assert(
+    !libMembersSrc.includes("from '@/lib/auth'") &&
+      !libWaSrc.includes("from '@/lib/auth'") &&
+      !libMigSrc.includes("from '@/lib/auth'"),
+    'lib/members.ts, lib/whatsapp.ts, and lib/migration.ts do NOT import server-only @/lib/auth'
+  )
+
+  const mwLogoutRes = await middleware(new NextRequest('http://localhost:3000/api/auth/logout', { method: 'POST' }))
+  const mwMemberTrainersRes = await middleware(
+    new NextRequest('http://localhost:3000/trainers', {
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${freshMemberToken}` },
+    })
+  )
+  assert(
+    mwLogoutRes.status === 200 && mwMemberTrainersRes.status === 200,
+    `middleware allows /api/auth/logout (${mwLogoutRes.status}) and logged-in Member visiting public /trainers (${mwMemberTrainersRes.status})`
   )
 
   console.log('\n============================================================')

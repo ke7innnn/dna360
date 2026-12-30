@@ -122,7 +122,7 @@ function saveLogs(logs: AuditLogEntry[]) {
     return
   }
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(logs))
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(logs.slice(0, 300)))
   } catch (err) {
     console.error('Failed to save audit logs:', err)
   }

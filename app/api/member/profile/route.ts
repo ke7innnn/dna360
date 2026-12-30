@@ -5,6 +5,7 @@ import { toLocalDateStr, localDateOffset, parseLocalDate } from '@/lib/dates'
 import {
   computeLiveMemberStatusFromDates,
   isMembershipCurrentlyValid,
+  deriveHappyHoursWindow,
 } from '@/lib/live-status'
 import { revokeAllSessionsForUser } from '@/lib/server-auth'
 
@@ -247,6 +248,7 @@ export async function GET(req: NextRequest) {
           amountPaid: Number(ms.amountPaid || 0),
           sessionsRemaining: ms.sessionsRemaining,
           sessionsTotal: ms.sessionsTotal,
+          accessWindow: deriveHappyHoursWindow(ms.productName, ms.category),
         })),
       attendanceStreak: member.attendanceStreak ?? 0,
       totalVisits: member.totalCheckIns ?? 0,
@@ -605,6 +607,35 @@ export async function PATCH(req: NextRequest) {
       })
     }
 
+    // 2c. Persist Staff Note in Postgres CoachNote under isolated STAFF_NOTE authorId
+    if (action === 'ADD_STAFF_NOTE') {
+      if (isMember) {
+        return NextResponse.json({ error: 'Forbidden: Staff only.' }, { status: 403 })
+      }
+      const content = String(body.content || '').trim().slice(0, 1000)
+      if (!content) {
+        return NextResponse.json({ error: 'Note content required.' }, { status: 400 })
+      }
+      const noteObj = {
+        id: `sn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        authorId: session.user.id,
+        authorName: session.user.name,
+        authorRole: session.user.role?.name || 'Staff',
+        timestamp: new Date().toISOString(),
+        content,
+        type: body.type || 'general',
+      }
+      await prisma.coachNote.create({
+        data: {
+          id: noteObj.id,
+          authorId: 'STAFF_NOTE',
+          memberId: member.id,
+          body: JSON.stringify(noteObj),
+        },
+      })
+      return NextResponse.json({ success: true, note: noteObj })
+    }
+
     // 3. Record Body Metric directly
     if (action === 'RECORD_METRIC') {
       const metric = await prisma.bodyMetric.create({
@@ -690,7 +721,7 @@ export async function PATCH(req: NextRequest) {
     const becameUnblocked = updateData.blacklisted === false && !member.blacklisted === false
 
     if (becameBlacklisted) {
-      revokeAllSessionsForUser(member.id)
+      await revokeAllSessionsForUser(member.id)
     }
     if (process.env.NODE_ENV !== 'test' && (becameBlacklisted || becameFrozen || becameUnblocked)) {
       try {

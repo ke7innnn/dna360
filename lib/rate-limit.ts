@@ -246,6 +246,8 @@ export async function clearAttempts(identifier: string, ip?: string): Promise<vo
     )
     if (process.env.NODE_ENV === 'test') {
       await ops
+    } else {
+      await Promise.race([ops, new Promise<void>((r) => setTimeout(r, 1500))])
     }
   }
 }

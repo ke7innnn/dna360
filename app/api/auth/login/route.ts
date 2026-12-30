@@ -123,7 +123,8 @@ export async function POST(req: NextRequest) {
       try {
         let found: any = null
 
-        if (process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
+        const phoneDigitsOnly = identifier.replace(/\D/g, '')
+      if (process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
           try {
             const dbMember = await prisma.member.findFirst({
               where: {
@@ -131,6 +132,7 @@ export async function POST(req: NextRequest) {
                   { email: { equals: cleanId, mode: 'insensitive' } },
                   { phone: cleanPhone },
                   { phone: identifier },
+                  ...(phoneDigitsOnly.length === 9 ? [{ phone: `+91${phoneDigitsOnly}` }] : []),
                   { memberCode: { equals: cleanId, mode: 'insensitive' } },
                   { name: { equals: cleanId, mode: 'insensitive' } },
                 ],
@@ -203,6 +205,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Step A: Direct password verification for resolved user
+    let hasPersistedPassword = false
     if (matchedUser && password) {
       // Load any persisted custom password hash stored in PostgreSQL (survives cold starts)
       let persistedHash: string | null = null
@@ -216,6 +219,7 @@ export async function POST(req: NextRequest) {
             const parsedCred = JSON.parse(credRow.body)
             if (parsedCred?.passwordHash) {
               persistedHash = String(parsedCred.passwordHash)
+              hasPersistedPassword = true
               persistedMustChange = Boolean(parsedCred.mustChangePassword)
             }
           }
@@ -248,13 +252,14 @@ export async function POST(req: NextRequest) {
         // Initial onboarding pattern allowed ONLY for CSV-imported Member accounts with no custom password yet
         // Forces mandatory password change on first login so <FirstName>@123 stops working permanently after onboarding.
         if (!authenticated && isMemberAccount) {
-          const nameParts = (matchedUser.name || '')
-            .trim()
-            .split(/\s+/)
+          const rawTokens = (matchedUser.name || '').trim().split(/\s+/).filter(Boolean)
+          const rawFirstToken = rawTokens[0] || 'User'
+          const nameParts = rawTokens
             .map((part: string) => part.replace(/[^a-zA-Z0-9]/g, ''))
             .filter(Boolean)
           const rawFirst = nameParts[0] || 'User'
           const candidates = new Set<string>([
+            `${rawFirstToken}@123`,
             `${rawFirst.charAt(0).toUpperCase()}${rawFirst.slice(1).toLowerCase()}@123`,
           ])
           if (
@@ -273,9 +278,9 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Step B (Fallback): Attempt Supabase Auth if not already authenticated locally (supports custom changed passwords & external auth users)
+    // Step B (Fallback): Attempt Supabase Auth ONLY if no persisted custom password hash failed in Step A
     const targetEmail = cleanId.includes('@') ? cleanId : matchedUser?.email
-    if (!authenticated && process.env.NODE_ENV !== 'test' && password && targetEmail && targetEmail.includes('@')) {
+    if (!authenticated && !hasPersistedPassword && process.env.NODE_ENV !== 'test' && password && targetEmail && targetEmail.includes('@')) {
       try {
         const { data: sbData, error: sbError } = await supabase.auth.signInWithPassword({
           email: targetEmail,
@@ -288,7 +293,7 @@ export async function POST(req: NextRequest) {
             SEEDED_ROLE_DEFINITIONS.find((r) => r.slug.toLowerCase() === userRoleSlug) ||
             SEEDED_ROLE_DEFINITIONS.find((r) => r.slug.toUpperCase() === userRoleSlug.toUpperCase()) ||
             matchedUser?.role ||
-            SEEDED_ROLE_DEFINITIONS[0]
+            SEEDED_ROLE_DEFINITIONS[SEEDED_ROLE_DEFINITIONS.length - 1]
 
           mustChangePassword = Boolean(meta.must_change_password)
 

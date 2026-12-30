@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { destroyServerSession, getServerSession, SESSION_COOKIE_NAME } from '@/lib/server-auth'
+import { destroyServerSessionAsync, getServerSession, SESSION_COOKIE_NAME } from '@/lib/server-auth'
 import { logAuditEvent } from '@/lib/audit'
 
 export const dynamic = 'force-dynamic'
@@ -9,9 +9,9 @@ export async function POST(req: NextRequest) {
     const { session } = await getServerSession(req)
     const token = req.cookies.get(SESSION_COOKIE_NAME)?.value || req.headers.get('authorization')?.replace('Bearer ', '')
 
-    // Real logout: immediate and permanent revocation of session row
+    // Real logout: immediate and permanent awaited revocation of session row
     if (token) {
-      destroyServerSession(token)
+      await destroyServerSessionAsync(token)
     }
 
     if (session?.user) {

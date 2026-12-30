@@ -85,7 +85,7 @@ export default function FloorOverviewPage() {
         }
       })
       .catch(() => {})
-  }, [])
+  }, [can, canRevenue])
 
   useEffect(() => {
     syncOverviewRemote()

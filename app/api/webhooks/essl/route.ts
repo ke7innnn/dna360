@@ -162,7 +162,11 @@ export async function POST(req: NextRequest) {
         payload.apiKey ||
         payload.Password
 
-      const expectedSecret = process.env.ESSL_WEBHOOK_SECRET || cfg.webhookSecret
+      const dbWebhookSecret =
+        cfg.webhookSecret && cfg.webhookSecret !== 'dna360_essl_powai_webhook_key_2026'
+          ? cfg.webhookSecret
+          : ''
+      const expectedSecret = process.env.ESSL_WEBHOOK_SECRET || dbWebhookSecret
       if (!expectedSecret) {
         if (process.env.NODE_ENV === 'production') {
           return NextResponse.json(
@@ -175,12 +179,7 @@ export async function POST(req: NextRequest) {
           typeof headerSecret === 'string' &&
           headerSecret.length === expectedSecret.length &&
           crypto.timingSafeEqual(Buffer.from(headerSecret, 'utf8'), Buffer.from(expectedSecret, 'utf8'))
-        const matchesLegacyPwd =
-          Boolean(cfg.password) &&
-          typeof headerSecret === 'string' &&
-          headerSecret.length === cfg.password.length &&
-          crypto.timingSafeEqual(Buffer.from(headerSecret, 'utf8'), Buffer.from(cfg.password, 'utf8'))
-        if (!matchesSecret && !matchesLegacyPwd) {
+        if (!matchesSecret) {
           return NextResponse.json(
             { error: 'Unauthorized eSSL webhook signature or secret' },
             { status: 401 }
@@ -346,9 +345,12 @@ export async function POST(req: NextRequest) {
         }
 
         let soapResult = null
+        const staffAlreadyUnlockedLocally = isVerifiedInternalAdms && scanType === 'Biometric'
         if (staffActive) {
-          await queueAdmsCommandPersistent(deviceCode, 'AC_UNLOCK')
-          soapResult = await esslUnlockDoor(deviceCode, cfg, { skipMemoryQueue: true })
+          if (!staffAlreadyUnlockedLocally) {
+            await queueAdmsCommandPersistent(deviceCode, 'AC_UNLOCK')
+            soapResult = await esslUnlockDoor(deviceCode, cfg, { skipMemoryQueue: true })
+          }
         } else {
           await queueAdmsCommandPersistent(
             deviceCode,
@@ -419,29 +421,42 @@ export async function POST(req: NextRequest) {
           ? `-${numericSuffix.padStart(4, '0')}`
           : null
 
-    // 1. Resolve member from live Prisma PostgreSQL FIRST (zero fake expiry fallback)
+    // 1. Resolve member from live Prisma PostgreSQL FIRST (prioritize DNA-POW-XXXX exact match)
     let matchedMember: any = null
 
     try {
-      const orClause: any[] = [
-        { id: lookupKey },
-        { memberCode: { equals: lookupKey, mode: 'insensitive' } },
-      ]
-      if (codeYearSuffix) {
-        orClause.push({ memberCode: { endsWith: codeYearSuffix, mode: 'insensitive' } })
+      let dbMember: any = null
+      if (numericSuffix.length >= 1 && numericSuffix.length <= 4) {
+        dbMember = await prisma.member.findFirst({
+          where: { memberCode: `DNA-POW-${numericSuffix.padStart(4, '0')}` },
+          include: { memberships: { orderBy: { createdAt: 'desc' } } },
+        })
+      } else if (numericSuffix.length === 5 || numericSuffix.length === 6) {
+        dbMember = await prisma.member.findFirst({
+          where: { memberCode: `DNA-POW-${numericSuffix}` },
+          include: { memberships: { orderBy: { createdAt: 'desc' } } },
+        })
       }
-      if (numericSuffix.length >= 10) {
-        orClause.push({ phone: { endsWith: numericSuffix.slice(-10) } })
-      }
-
-      const dbMember = await prisma.member.findFirst({
-        where: { OR: orClause },
-        include: {
-          memberships: {
-            orderBy: { createdAt: 'desc' },
+      if (!dbMember) {
+        const orClause: any[] = [
+          { id: lookupKey },
+          { memberCode: { equals: lookupKey, mode: 'insensitive' } },
+        ]
+        if (codeYearSuffix) {
+          orClause.push({ memberCode: { endsWith: codeYearSuffix, mode: 'insensitive' } })
+        }
+        if (numericSuffix.length >= 10) {
+          orClause.push({ phone: { endsWith: numericSuffix.slice(-10) } })
+        }
+        dbMember = await prisma.member.findFirst({
+          where: { OR: orClause },
+          include: {
+            memberships: {
+              orderBy: { createdAt: 'desc' },
+            },
           },
-        },
-      })
+        })
+      }
       if (dbMember) {
         matchedMember = normalizeMember({
           id: dbMember.id,
@@ -463,8 +478,8 @@ export async function POST(req: NextRequest) {
           special_inclusions: dbMember.specialInclusions || null,
           adjustment_credits_remaining: dbMember.adjustmentCreditsRemaining ?? 0,
           active_memberships: dbMember.memberships
-            .filter((ms) => ms.status === 'active')
-            .map((ms) => ({
+            .filter((ms: any) => ms.status === 'active')
+            .map((ms: any) => ({
               id: ms.id,
               product_id: ms.productId,
               product_name: ms.productName,
@@ -622,10 +637,8 @@ export async function POST(req: NextRequest) {
               ? (matchedMember.attendance_streak || 0) + 1
               : 1
         await prisma.member
-          .updateMany({
-            where: {
-              OR: [{ id: matchedMember.id }, { phone: matchedMember.phone }],
-            },
+          .update({
+            where: { id: matchedMember.id },
             data: {
               attendanceStreak: nextStreak,
               totalCheckIns: { increment: 1 },
@@ -635,14 +648,24 @@ export async function POST(req: NextRequest) {
           .catch(() => {})
       }
     } else {
-      await queueAdmsCommandPersistent(deviceCode, buildAdmsBlockCommand(matchedMember.member_code, 'Block'))
-      soapResult = await esslBlockUnblockMember(matchedMember.member_code, 'Block', deviceCode, cfg)
+      const punchRawTs = String(payload.LogDateTime || payload.LogDate || '')
+      const punchMs = punchRawTs ? new Date(punchRawTs.replace(' ', 'T')).getTime() : 0
+      const isDelayedFlush = punchMs > 0 && Date.now() - punchMs > 5 * 60 * 1000
+      // Never permanently lock out a Happy Hours member due to delayed offline Wi-Fi flush
+      if (!(isDelayedFlush && evalResult.decision === 'DENIED_OUTSIDE_HOURS')) {
+        await queueAdmsCommandPersistent(deviceCode, buildAdmsBlockCommand(matchedMember.member_code, 'Block'))
+        soapResult = await esslBlockUnblockMember(matchedMember.member_code, 'Block', deviceCode, cfg)
+      }
     }
 
-    // 4. Persist real-time turnstile access log for Front Desk live monitor
+    // 4. Persist real-time turnstile access log with deterministic ID (dedups offline ATTLOG retries)
+    const rawLogTs = String(payload.LogDateTime || payload.LogDate || '')
+    const parsedLogDate = rawLogTs ? new Date(rawLogTs.replace(' ', 'T')) : new Date()
+    const effectiveTimestamp = Number.isNaN(parsedLogDate.getTime()) ? new Date().toISOString() : parsedLogDate.toISOString()
+    const cleanTsKey = effectiveTimestamp.replace(/[^0-9]/g, '').slice(0, 14)
     const logEntry: AccessLogEntry = {
-      id: `acc_essl_${Date.now()}`,
-      timestamp: new Date().toISOString(),
+      id: `acc_essl_${matchedMember.id}_${cleanTsKey}`,
+      timestamp: effectiveTimestamp,
       memberId: matchedMember.id,
       memberName: matchedMember.name,
       memberPhone: matchedMember.phone,

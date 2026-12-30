@@ -30,7 +30,7 @@ export const ALL_NAV_GROUPS: AppNavGroup[] = [
   {
     label: 'Overview',
     items: [
-      { id: 'overview', label: 'Overview', icon: 'BarChart3', href: '/overview', staffOnly: true },
+      { id: 'overview', label: 'Overview', icon: 'BarChart3', href: '/overview', anyOfCapabilities: ['members.view.all', 'checkin.view', 'revenue.view'] },
     ],
   },
   {
@@ -43,8 +43,8 @@ export const ALL_NAV_GROUPS: AppNavGroup[] = [
         href: '/bookings',
         anyOfCapabilities: ['classes.book_member', 'leads.manage', 'classes.manage.all'],
       },
-      { id: 'my-clients', label: 'Trainer Clients & PT', icon: 'Users', href: '/my-clients', requiredCapability: 'workouts.log' },
-      { id: 'members', label: 'Member Directory', icon: 'Users', href: '/members', badge: 659, requiredCapability: 'members.view.all' },
+      { id: 'my-clients', label: 'Trainer Clients & PT', icon: 'Users', href: '/my-clients', anyOfCapabilities: ['workouts.log', 'members.view.own'] },
+      { id: 'members', label: 'Member Directory', icon: 'Users', href: '/members', requiredCapability: 'members.view.all' },
       { id: 'front-desk', label: 'Front Desk Terminal', icon: 'Monitor', href: '/front-desk', requiredCapability: 'checkin.operate' },
       { id: 'plans', label: 'Membership Packages', icon: 'Layers', href: '/plans', requiredCapability: 'pricing.manage' },
       { id: 'products', label: 'Product Catalogue', icon: 'CreditCard', href: '/products', requiredCapability: 'products.view' },

@@ -651,8 +651,9 @@ function ActiveWorkoutSessionContent() {
     haptic([30, 60, 90])
 
     try {
+      let saveRes: Response
       if (sessionId) {
-        await fetch(`/api/training/sessions/${encodeURIComponent(sessionId)}`, {
+        saveRes = await fetch(`/api/training/sessions/${encodeURIComponent(sessionId)}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -663,7 +664,7 @@ function ActiveWorkoutSessionContent() {
           }),
         })
       } else {
-        await fetch('/api/member/profile', {
+        saveRes = await fetch('/api/member/profile', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -673,6 +674,11 @@ function ActiveWorkoutSessionContent() {
             totalVolumeKg: Math.round(totalVolumeAcrossWorkout),
           }),
         })
+      }
+      if (!saveRes.ok) {
+        const errData = await saveRes.json().catch(() => ({}))
+        toast.error(errData?.error || `Could not save workout (HTTP ${saveRes.status}).`)
+        return
       }
 
       if (typeof window !== 'undefined') {

@@ -141,10 +141,15 @@ export async function POST(req: NextRequest) {
     // Immediately revoke every existing session across all devices
     await revokeAllSessionsForUser(account.id, undefined, updatedAtMs)
 
-    // Clear lockouts so user can immediately sign in
+    // Clear lockouts across all login identifier variants so user can immediately sign in
     await clearAttempts(identifier.toLowerCase(), clientIp)
     if (account.email) await clearAttempts(account.email.toLowerCase(), clientIp)
-    if (account.phone) await clearAttempts(account.phone.toLowerCase(), clientIp)
+    if (account.phone) {
+      await clearAttempts(account.phone.toLowerCase(), clientIp)
+      const last10 = account.phone.replace(/\D/g, '').slice(-10)
+      if (last10.length === 10) await clearAttempts(last10, clientIp)
+    }
+    if (account.code) await clearAttempts(account.code.toLowerCase(), clientIp)
 
     logAuditEvent({
       actor: {

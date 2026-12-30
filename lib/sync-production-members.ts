@@ -109,11 +109,11 @@ export async function syncProductionMembersToDb(options: {
     }),
     prisma.membership.findMany({
       where: { id: { startsWith: 'prod_ms_' } },
-      select: { id: true },
+      select: { id: true, expiryDate: true },
     }),
   ])
   const existingMemberMap = new Map(existingMembers.map((r) => [r.id, r]))
-  const existingMsIds = new Set(existingMemberships.map((r) => r.id))
+  const existingMsMap = new Map(existingMemberships.map((r) => [r.id, r]))
 
   const membersToCreate: Array<any> = []
   const membersToUpdate: Array<{ id: string; data: any }> = []
@@ -121,7 +121,13 @@ export async function syncProductionMembersToDb(options: {
   const membershipsToUpdate: Array<{ id: string; data: any }> = []
 
   for (const m of PRODUCTION_MEMBERS) {
-    const liveStatus = computeLiveMemberStatus(m.validTo, todayStr, graceCutoff, expiringCutoff)
+    const pad = String(m.srNo).padStart(4, '0')
+    const msId = `prod_ms_${pad}`
+    const existingMs = existingMsMap.get(msId)
+    // Preserve renewed/freeze-extended memberships whose live expiryDate is already further ahead than CSV
+    const hasExtendedExpiry = Boolean(existingMs?.expiryDate && existingMs.expiryDate > m.validTo)
+    const effectiveValidTo = hasExtendedExpiry ? existingMs!.expiryDate! : m.validTo
+    const liveStatus = computeLiveMemberStatus(effectiveValidTo, todayStr, graceCutoff, expiringCutoff)
     const msStatus = liveStatus === 'inactive' ? 'expired' : 'active'
 
     if (liveStatus === 'active') activeCount++
@@ -129,12 +135,15 @@ export async function syncProductionMembersToDb(options: {
     else if (liveStatus === 'grace_period') graceCount++
     else inactiveCount++
 
-    const pad = String(m.srNo).padStart(4, '0')
-    const msId = `prod_ms_${pad}`
-
     // Safe idempotent sync: never overwrites attendanceStreak, totalCheckIns,
-    // lastVisitAt, blacklisted, assignedTrainerId, or saved auth_pw_* credentials.
+    // lastVisitAt, blacklisted, assignedTrainerId, renewed expiryDate, or saved auth_pw_* credentials.
     const existingMem = existingMemberMap.get(m.id)
+    const keepHeldStatus = Boolean(
+      existingMem &&
+        (Boolean(existingMem.blacklisted) ||
+          String(existingMem.status || '').toLowerCase() === 'frozen' ||
+          String(existingMem.status || '').toLowerCase() === 'blacklisted')
+    )
     if (!existingMem) {
       membersToCreate.push({
         id: m.id,
@@ -154,10 +163,6 @@ export async function syncProductionMembersToDb(options: {
         adjustmentCreditsRemaining: m.category === 'reformer_pilates' ? 2 : 0,
       })
     } else {
-      const keepHeldStatus =
-        Boolean(existingMem.blacklisted) ||
-        String(existingMem.status || '').toLowerCase() === 'frozen' ||
-        String(existingMem.status || '').toLowerCase() === 'blacklisted'
       membersToUpdate.push({
         id: m.id,
         data: {
@@ -175,7 +180,7 @@ export async function syncProductionMembersToDb(options: {
       })
     }
 
-    if (!existingMsIds.has(msId)) {
+    if (!existingMs) {
       membershipsToCreate.push({
         id: msId,
         memberId: m.id,
@@ -193,7 +198,7 @@ export async function syncProductionMembersToDb(options: {
         sessionsConsumed: 0,
         sessionsRemaining: m.sessionsTotal,
       })
-    } else {
+    } else if (!hasExtendedExpiry) {
       membershipsToUpdate.push({
         id: msId,
         data: {
@@ -213,18 +218,27 @@ export async function syncProductionMembersToDb(options: {
         memberCode: m.memberCode,
         name: m.name,
         expiryFrom: m.validFrom,
-        expiryTo: m.validTo,
-        status: liveStatus,
+        expiryTo: effectiveValidTo,
+        // Never re-enable physical turnstile access for blacklisted or frozen members!
+        status: keepHeldStatus ? 'inactive' : liveStatus,
       })
     }
   }
 
-  // Bulk-insert new members first (for Membership FK integrity), then new memberships
+  // Bulk-insert new members first, then verify valid IDs before Membership createMany (prevents P2003 abort)
   if (membersToCreate.length > 0) {
     await prisma.member.createMany({ data: membersToCreate, skipDuplicates: true })
   }
   if (membershipsToCreate.length > 0) {
-    await prisma.membership.createMany({ data: membershipsToCreate, skipDuplicates: true })
+    const validRows = await prisma.member.findMany({
+      where: { id: { startsWith: 'prod_mem_' } },
+      select: { id: true },
+    })
+    const validMemberIds = new Set(validRows.map((r) => r.id))
+    const safeMemberships = membershipsToCreate.filter((ms) => validMemberIds.has(ms.memberId))
+    if (safeMemberships.length > 0) {
+      await prisma.membership.createMany({ data: safeMemberships, skipDuplicates: true })
+    }
   }
 
   // Execute re-sync updates in parallel chunks of 25 (no long interactive $transaction)

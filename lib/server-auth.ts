@@ -211,7 +211,10 @@ export async function createSession(user: AuthUser, tenantId: string = 'tenant_p
       if (process.env.NODE_ENV === 'test') {
         await insertPromise
       } else {
-        insertPromise.then(() => undefined, () => undefined)
+        await Promise.race([
+          insertPromise.then(() => undefined, () => undefined),
+          new Promise<void>((r) => setTimeout(r, 1500)),
+        ])
       }
     }
   } catch {
@@ -273,6 +276,52 @@ export function destroyServerSession(rawTokenOrHash: string) {
 }
 
 /**
+ * Async session destruction for serverless handlers — awaits Supabase revocation
+ * with a 1500ms timeout so Vercel cannot freeze the container before revoking.
+ */
+export async function destroyServerSessionAsync(rawTokenOrHash: string): Promise<void> {
+  if (!rawTokenOrHash) return
+  let tokenHash = rawTokenOrHash
+  let revokedSessionId: string | null = null
+  if (rawTokenOrHash.includes('.')) {
+    const verified = verifyToken(rawTokenOrHash)
+    if (verified?.sessionId) {
+      revokedSessionId = verified.sessionId
+      revokeSessionInMemory(verified.sessionId)
+    }
+  }
+  if (rawTokenOrHash.length !== 64 || !/^[0-9a-f]{64}$/.test(rawTokenOrHash)) {
+    tokenHash = crypto.createHash('sha256').update(rawTokenOrHash).digest('hex')
+  }
+  revokeSessionInMemory(tokenHash)
+  try {
+    const supabaseAdmin = getSupabaseAdmin()
+    if (supabaseAdmin) {
+      const revokedAt = new Date().toISOString()
+      const ops: PromiseLike<any>[] = [
+        supabaseAdmin
+          .from('auth_sessions')
+          .update({ revoked_at: revokedAt })
+          .eq('token_hash', tokenHash)
+          .then(() => undefined, () => undefined),
+      ]
+      if (revokedSessionId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(revokedSessionId)) {
+        ops.push(
+          supabaseAdmin
+            .from('auth_sessions')
+            .update({ revoked_at: revokedAt })
+            .eq('id', revokedSessionId)
+            .then(() => undefined, () => undefined)
+        )
+      }
+      await Promise.race([Promise.all(ops), new Promise<void>((r) => setTimeout(r, 1500))])
+    }
+  } catch {
+    // Ignore if db unavailable
+  }
+}
+
+/**
  * Revoke every active session for a user across all devices (e.g., on password change or admin reset).
  * Records a password-changed watermark so even stateless HMAC cookies issued earlier are immediately rejected.
  */
@@ -299,7 +348,10 @@ export async function revokeAllSessionsForUser(
       if (process.env.NODE_ENV === 'test') {
         await query
       } else {
-        query.then(() => undefined, () => undefined)
+        await Promise.race([
+          query.then(() => undefined, () => undefined),
+          new Promise<void>((r) => setTimeout(r, 1500)),
+        ])
       }
     }
   } catch {
@@ -449,7 +501,7 @@ export async function getServerSession(req: NextRequest): Promise<{ session: Ser
     if (!user) {
       const roleDef =
         SEEDED_ROLE_DEFINITIONS.find((r) => r.slug.toLowerCase() === (payload.role || '').toLowerCase()) ||
-        SEEDED_ROLE_DEFINITIONS[0]
+        SEEDED_ROLE_DEFINITIONS[SEEDED_ROLE_DEFINITIONS.length - 1]
       user = {
         id: payload.userId,
         clubId: 'club_powai_01',
@@ -555,7 +607,7 @@ export async function getServerSession(req: NextRequest): Promise<{ session: Ser
   const roleDef =
     SEEDED_ROLE_DEFINITIONS.find(
       (r) => r.slug.toLowerCase() === sessionRecord!.role_slug.toLowerCase()
-    ) || SEEDED_ROLE_DEFINITIONS[0]
+    ) || SEEDED_ROLE_DEFINITIONS[SEEDED_ROLE_DEFINITIONS.length - 1]
 
   user = {
     ...user,

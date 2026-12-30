@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { prisma } from '@/lib/prisma'
 import {
   recordAdmsHeartbeatPersistent,
-  queueAdmsCommandPersistent,
 } from '@/lib/essl-adms-store'
 import { validateAdmsRequest, INTERNAL_ADMS_FORWARD_TOKEN } from '@/lib/essl-adms-auth'
 import { POST as handleEsslWebhook } from '@/app/api/webhooks/essl/route'
 import { DEFAULT_ESSL_CONFIG } from '@/lib/essl'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 /**
  * GET /iclock/cdata?SN=<SerialNumber>&options=all
@@ -23,18 +24,22 @@ export async function GET(req: NextRequest) {
   const { isFirstConnect } = await recordAdmsHeartbeatPersistent(sn, ip, 'GET /iclock/cdata')
   console.log(`[eSSL ADMS] Handshake from SN=${sn} IP=${ip || 'direct'} firstConnect=${isFirstConnect}`)
 
-  // Automatically trigger a 1-time confirmation door unlock ONLY on the very first DB-recorded connection
-  if (isFirstConnect) {
-    await queueAdmsCommandPersistent(sn, 'AC_UNLOCK')
+  // Load persisted ATTLOG stamp so power flickers/reboots never trigger a historical ATTLOG upload flood
+  let savedStamp = '0'
+  try {
+    const stampRow = await prisma.coachNote.findUnique({ where: { id: `adms_stamp_${sn}` } })
+    if (stampRow?.body) savedStamp = stampRow.body.trim() || '0'
+  } catch {
+    savedStamp = '0'
   }
 
   const handshakeResponse = [
     `GET OPTION FROM: ${sn}`,
-    `ATTLOGStamp=None`,
+    `ATTLOGStamp=${savedStamp}`,
     `OPERLOGStamp=9999`,
     `ATTPHOTOStamp=None`,
     `ErrorDelay=30`,
-    `Delay=2`,
+    `Delay=3`,
     `TransTimes=00:00;14:05`,
     `TransInterval=1`,
     `TransFlag=TransData AttLog\tOpLog\tAttPhoto\tEnrollUser\tChgUser\tEnrollFP\tChgFP\tFPImag`,
@@ -63,6 +68,17 @@ export async function POST(req: NextRequest) {
   const { sn, ip, dbWebhookSecret } = auth
 
   await recordAdmsHeartbeatPersistent(sn, ip, `POST /iclock/cdata (${table})`)
+
+  const attStamp = searchParams.get('Stamp')
+  if (table === 'ATTLOG' && attStamp && attStamp !== '9999') {
+    await prisma.coachNote
+      .upsert({
+        where: { id: `adms_stamp_${sn}` },
+        create: { id: `adms_stamp_${sn}`, authorId: 'ADMS_HEARTBEAT', memberId: sn, body: attStamp },
+        update: { body: attStamp, readAt: new Date() },
+      })
+      .catch(() => {})
+  }
 
   const rawBody = await req.text()
   if (!rawBody.trim() || table !== 'ATTLOG') {

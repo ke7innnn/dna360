@@ -52,6 +52,9 @@ export default function ExpiryExplorerModal({
   const currMonthStr = useMemo(() => new Date().toISOString().slice(0, 7), [])
 
   const [filterMode, setFilterMode] = useState<ExpiryFilterPeriod>(initialMode)
+  useEffect(() => {
+    if (open) setFilterMode(initialMode)
+  }, [open, initialMode])
   const [selectedDate, setSelectedDate] = useState(todayStr)
   const [selectedMonth, setSelectedMonth] = useState(currMonthStr)
   const [startDate, setStartDate] = useState(todayStr)

@@ -19,7 +19,7 @@ import type {
   MembershipRecord,
 } from '@/types/member'
 import { logAuditEvent } from '@/lib/audit'
-import { normalizeIndianPhone } from '@/lib/auth'
+import { normalizeIndianPhone } from '@/lib/auth-client'
 import { getEffectiveStatus } from '@/lib/lifecycle'
 
 const STORAGE_KEY = 'dna360_members_v5'
@@ -416,7 +416,11 @@ export function getStoredMembers(): Member[] {
 export function saveMembers(members: Member[], options?: { silent?: boolean }) {
   memoryMembers = members
   if (typeof window === 'undefined') return
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(members))
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(members))
+  } catch {
+    // Non-fatal: QuotaExceededError must never block Postgres sync
+  }
   if (!options?.silent) {
     window.dispatchEvent(new Event('dna360_members_updated'))
   }

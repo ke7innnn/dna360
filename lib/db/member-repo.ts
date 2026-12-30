@@ -1,8 +1,70 @@
 import { prisma } from '@/lib/prisma'
 import { toLocalDateStr, parseLocalDate } from '@/lib/dates'
 import { getStoredPlans } from '@/lib/billing'
+import { SEEDED_PRODUCTS } from '@/lib/products'
+import { getFinancialYear } from '@/lib/gst'
 import { DEFAULT_ESSL_CONFIG } from '@/lib/essl'
 import { queueAdmsCommandPersistent, buildAdmsUserSyncCommand, buildAdmsBlockCommand } from '@/lib/essl-adms-store'
+
+export interface ResolvedCatalogItem {
+  id: string
+  name: string
+  category: string
+  durationMonths: number
+  durationDays: number
+  ptSessionsCount: number
+  taxRate: number
+  priceMinor: number
+}
+
+/**
+ * Resolves either a self-service catalog plan (`plan_*`) OR a staff product (`prod_*`)
+ * so webhooks & verify-payment activate memberships for BOTH online and staff Razorpay checkouts.
+ */
+export function resolveCatalogPlanOrProduct(planId: string): ResolvedCatalogItem | null {
+  const key = String(planId || '').trim().toLowerCase()
+  if (!key) return null
+
+  const plan = getStoredPlans().find(
+    (p) => p.id.toLowerCase() === key || p.slug?.toLowerCase() === key
+  )
+  if (plan) {
+    const category =
+      (plan as any).category ||
+      (plan.type === 'pt_pack' || plan.id.includes('_pt_') || /\bpt\b|personal training/i.test(plan.name)
+        ? 'personal_training'
+        : plan.type === 'pilates' || /pilates/i.test(plan.name)
+          ? 'reformer_pilates'
+          : 'gym_membership')
+    return {
+      id: plan.id,
+      name: plan.name,
+      category,
+      durationMonths: plan.durationMonths || 0,
+      durationDays: plan.durationDays || 30,
+      ptSessionsCount: plan.ptSessionsCount || 0,
+      taxRate: plan.taxRate ?? 0.05,
+      priceMinor: plan.totalPriceMinor,
+    }
+  }
+
+  const product = SEEDED_PRODUCTS.find((p) => p.id.toLowerCase() === key)
+  if (product) {
+    const days = product.validity_days || 30
+    return {
+      id: product.id,
+      name: product.name,
+      category: product.category,
+      durationMonths: 0,
+      durationDays: days,
+      ptSessionsCount: product.session_count || 0,
+      taxRate: product.tax_rate ?? 0.05,
+      priceMinor: product.list_price,
+    }
+  }
+
+  return null
+}
 
 function addMonthsLocal(base: Date, months: number): Date {
   const d = new Date(base.getFullYear(), base.getMonth() + months, base.getDate())
@@ -56,22 +118,14 @@ export async function applyPlanPurchaseInDb(params: {
     if (process.env.NODE_ENV === 'test' || memberId.startsWith('mem_test')) {
       return null
     }
-    const matchedPlan = getStoredPlans().find(
-      p => p.id.toLowerCase() === planId.toLowerCase() || p.slug?.toLowerCase() === planId.toLowerCase()
-    )
+    const matchedPlan = resolveCatalogPlanOrProduct(planId)
 
     if (!matchedPlan) {
       console.warn(`Plan ${planId} not found in catalog for DB sync`)
       return null
     }
 
-    const derivedCategory =
-      (matchedPlan as any).category ||
-      (matchedPlan.type === 'pt_pack' || matchedPlan.id.includes('_pt_') || /\bpt\b|personal training/i.test(matchedPlan.name)
-        ? 'personal_training'
-        : matchedPlan.type === 'pilates' || /pilates/i.test(matchedPlan.name)
-          ? 'reformer_pilates'
-          : 'gym_membership')
+    const derivedCategory = matchedPlan.category
 
     const todayStr = toLocalDateStr()
     const member = await prisma.member.findUnique({
@@ -106,12 +160,13 @@ export async function applyPlanPurchaseInDb(params: {
         : new Date(baseDate.getTime() + (matchedPlan.durationDays || 30) * 86400000)
     const newExpiry = toLocalDateStr(newExpiryDate)
 
-    const ptCount = matchedPlan.ptSessionsCount || 0
+    // Do NOT attach session counts onto unlimited gym_membership rows (prevents 2-session lock-out trap!)
+    const ptCount = derivedCategory === 'gym_membership' ? 0 : matchedPlan.ptSessionsCount || 0
 
     const result = await prisma.$transaction(async tx => {
       let membership
       if (existing) {
-        const hasSessionPool = ptCount > 0 || existing.sessionsTotal !== null
+        const hasSessionPool = derivedCategory !== 'gym_membership' && (ptCount > 0 || existing.sessionsTotal !== null)
         membership = await tx.membership.update({
           where: { id: existing.id },
           data: {
@@ -149,11 +204,10 @@ export async function applyPlanPurchaseInDb(params: {
         })
       }
 
-      // Never unban blacklisted members or prematurely unfreeze on a standalone PT/Pilates add-on
+      // Never unban blacklisted members or prematurely unfreeze frozen members on self-service checkout
       const isBlacklisted = Boolean(member.blacklisted) || String(member.status || '').toLowerCase() === 'blacklisted'
       const isFrozen = String(member.status || '').toLowerCase() === 'frozen'
-      const shouldActivateStatus =
-        !isBlacklisted && (derivedCategory === 'gym_membership' || !isFrozen)
+      const shouldActivateStatus = !isBlacklisted && !isFrozen
 
       await tx.member.update({
         where: { id: member.id },
@@ -228,7 +282,7 @@ export async function recordPaymentInDb(params: {
       await prisma.invoice.create({
         data: {
           id: invoiceId,
-          invoiceNumber: `DNA/${new Date().getFullYear()}-${String((new Date().getFullYear() + 1) % 100).padStart(2, '0')}/${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+          invoiceNumber: `DNA/${getFinancialYear(parseLocalDate(todayStr))}/${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
           memberId,
           memberName: member?.name || 'Member',
           memberPhone: member?.phone || '',

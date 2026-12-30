@@ -74,7 +74,7 @@ export default function MemberClassesPage() {
         sessions_total: p.sessionsTotal ?? null,
         sessions_consumed: null,
         sessions_remaining: p.sessionsRemaining ?? null,
-        access_window: null,
+        access_window: (p as any).accessWindow || null,
         void_reason: null,
         voided_by: null,
         voided_at: null,
@@ -177,12 +177,14 @@ export default function MemberClassesPage() {
 
     setLoading(true)
     try {
+      const ent = evaluateClassPackageEntitlement(member, session)
       const apiRes = await fetch('/api/classes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           sessionId: session.id,
           memberId,
+          ...(ent.badge === 'Uses Adjustment Credit' ? { useAdjustmentCredit: true } : {}),
         }),
       })
       const dbResData = await apiRes.json().catch(() => ({}))
@@ -294,9 +296,11 @@ export default function MemberClassesPage() {
                 'px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border',
                 member.status === 'inactive' || member.status === 'blacklisted'
                   ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-                  : member.status === 'grace_period'
-                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                    : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                  : String(member.status) === 'frozen'
+                    ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                    : member.status === 'grace_period'
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
               )}
             >
               {member.status === 'inactive' ? 'Expired' : member.status.replace('_', ' ')}

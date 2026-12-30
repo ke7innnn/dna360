@@ -3,6 +3,7 @@ import { createRazorpayOrder } from '@/lib/razorpay'
 import { getServerSession } from '@/lib/server-auth'
 import { hasCapability } from '@/config/permissions'
 import { isSyntheticMemberEmail } from '@/lib/live-status'
+import { resolveCatalogPlanOrProduct } from '@/lib/db/member-repo'
 import { getInvoiceById, getStoredInvoices, saveInvoices, issueInvoice, buildLineItem, getStoredPlans } from '@/lib/billing'
 import { saveOrderMapping } from '@/lib/razorpay-orders'
 import { prisma } from '@/lib/prisma'
@@ -93,11 +94,9 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // Allow authorized staff invoice checkouts to pass planId so webhooks still activate if browser closes
+      // Allow authorized staff invoice checkouts to pass planId (`plan_*` OR `prod_*`) so webhooks still activate if browser closes
       if (targetInvoice && planId && typeof planId === 'string') {
-        const matched = getStoredPlans().find(
-          (p) => p.id.toLowerCase() === planId.trim().toLowerCase() || p.slug?.toLowerCase() === planId.trim().toLowerCase()
-        )
+        const matched = resolveCatalogPlanOrProduct(planId)
         if (matched) {
           purchasedPlan = { id: matched.id, title: matched.name }
         }
@@ -213,8 +212,14 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // 6. Check if already settled / paid
+    // 6. Check if already settled / paid / void
     const dueAmountMinor = targetInvoice.dueAmountMinor !== undefined ? targetInvoice.dueAmountMinor : targetInvoice.grandTotalMinor
+    if (targetInvoice.status === 'void') {
+      return NextResponse.json(
+        { error: 'Forbidden: Cannot create payment order for a voided invoice.' },
+        { status: 400 }
+      )
+    }
     if (targetInvoice.status === 'paid' || dueAmountMinor <= 0) {
       return NextResponse.json(
         { error: 'Forbidden: Invoice is already fully settled.' },

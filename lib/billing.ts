@@ -303,9 +303,13 @@ export function getStoredInvoices(): TaxInvoice[] {
 }
 
 export function saveInvoices(invoices: TaxInvoice[]) {
-  memoryInvoices = invoices
+  memoryInvoices = invoices.slice(0, 300)
   if (typeof window === 'undefined') return
-  localStorage.setItem(INVOICE_STORAGE_KEY, JSON.stringify(invoices))
+  try {
+    localStorage.setItem(INVOICE_STORAGE_KEY, JSON.stringify(memoryInvoices))
+  } catch {
+    // Non-fatal: avoid QuotaExceededError blocking Postgres sync
+  }
   window.dispatchEvent(new Event('dna360_invoices_updated'))
 }
 
@@ -441,7 +445,8 @@ export function issueInvoice(params: {
   discountPercentage?: number
 }): TaxInvoice {
   const invoiceNumber = params.invoiceNumber || getNextInvoiceNumber()
-  const todayStr = new Date().toISOString().slice(0, 10)
+  const { toLocalDateStr } = require('@/lib/dates')
+  const todayStr = toLocalDateStr()
   const rawItems = params.items || (params as any).lineItems || []
   const subtotalMinor = rawItems.reduce((s: number, it: any) => s + (it.unitPriceInclusiveMinor * it.quantity), 0)
   const totalDiscountMinor = rawItems.reduce((s: number, it: any) => s + (it.discountMinor || 0), 0)

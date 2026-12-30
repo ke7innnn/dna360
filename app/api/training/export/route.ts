@@ -140,6 +140,11 @@ export async function GET(req: NextRequest) {
     )
 
     if (format === 'csv') {
+      const safeCsv = (v: any) => {
+        let s = String(v ?? '').trim()
+        if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`
+        return `"${s.replace(/"/g, '""')}"`
+      }
       // Build flattened CSV rows
       const header = 'SessionID,Date,Title,Status,Exercise,SetIndex,WeightKg,Reps,DurationSec,RPE\n'
       const rows: string[] = []
@@ -150,7 +155,18 @@ export async function GET(req: NextRequest) {
           const exName = getExerciseById(sex.exerciseId)?.name || sex.exerciseId
           for (const set of sex.setLogs) {
             rows.push(
-              `"${s.id}","${date}","${s.title || ''}","${s.status}","${exName}",${set.setIndex},${set.weightKg || ''},${set.reps || ''},${set.durationSeconds || ''},${set.rpe || ''}`
+              [
+                safeCsv(s.id),
+                safeCsv(date),
+                safeCsv(s.title || ''),
+                safeCsv(s.status),
+                safeCsv(exName),
+                set.setIndex,
+                set.weightKg ?? '',
+                set.reps ?? '',
+                set.durationSeconds ?? '',
+                set.rpe ?? '',
+              ].join(',')
             )
           }
         }

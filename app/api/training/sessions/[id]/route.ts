@@ -172,12 +172,18 @@ export async function PUT(
         const dbMember = await prisma.member.findUnique({ where: { id: session.memberId } })
         if (dbMember) {
           const todayLocal = toLocalDateStr()
+          const yesterdayLocal = toLocalDateStr(new Date(Date.now() - 86400000))
           const lastLocal = dbMember.lastVisitAt ? toLocalDateStr(dbMember.lastVisitAt) : null
-          const incStreak = lastLocal !== todayLocal
+          const nextStreak =
+            lastLocal === todayLocal
+              ? Math.max(1, dbMember.attendanceStreak || 0)
+              : lastLocal === yesterdayLocal
+                ? (dbMember.attendanceStreak || 0) + 1
+                : 1
           await prisma.member.update({
             where: { id: session.memberId },
             data: {
-              ...(incStreak ? { attendanceStreak: { increment: 1 } } : {}),
+              attendanceStreak: nextStreak,
               lastVisitAt: new Date(),
             },
           })

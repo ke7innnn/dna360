@@ -111,25 +111,28 @@ export function evaluateCheckIn(member: Member): CheckInResult {
   let grantingMembership: MembershipRecord | null = null
   let isGracePeriod = false
   let graceDaysRemaining = 0
+  let outsideHoursFailure: CheckInResult | null = null
 
   for (const m of activeMemberships) {
     const status = getEffectiveStatus(m)
     const days = getDaysRemaining(m)
 
-    // 3. Check access window (Happy Hours enforcement)
+    // 3. Check access window (Happy Hours enforcement — save failure & keep checking other packages!)
     if (m.access_window) {
       const isWithinWindow = isTimeWithinWindow(m.access_window.start, m.access_window.end)
       if (!isWithinWindow) {
-        // Happy Hours violation — BLOCK, prompt to collect day pass
-        return {
-          decision: 'DENIED_OUTSIDE_HOURS',
-          reason: `Happy Hours package — access restricted to ${m.access_window.start}–${m.access_window.end}. Member must pay ₹1,450 day pass for entry outside this window.`,
-          isGracePeriod: false,
-          graceDaysRemaining: 0,
-          specialInclusions: member.special_inclusions,
-          adjustmentCreditsRemaining: member.adjustment_credits_remaining,
-          dayPassChargeMinor: HAPPY_HOURS_DAY_PASS_CHARGE,
+        if (!outsideHoursFailure) {
+          outsideHoursFailure = {
+            decision: 'DENIED_OUTSIDE_HOURS',
+            reason: `Happy Hours package — access restricted to ${m.access_window.start}–${m.access_window.end}. Member must pay ₹1,450 day pass for entry outside this window.`,
+            isGracePeriod: false,
+            graceDaysRemaining: 0,
+            specialInclusions: member.special_inclusions,
+            adjustmentCreditsRemaining: member.adjustment_credits_remaining,
+            dayPassChargeMinor: HAPPY_HOURS_DAY_PASS_CHARGE,
+          }
         }
+        continue
       }
     }
 
@@ -146,6 +149,10 @@ export function evaluateCheckIn(member: Member): CheckInResult {
 
     grantingMembership = m
     break
+  }
+
+  if (!grantingMembership && outsideHoursFailure) {
+    return outsideHoursFailure
   }
 
   // Check if all memberships failed session balance

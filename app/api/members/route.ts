@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession, maskPhoneNumber, revokeAllSessionsForUser } from '@/lib/server-auth'
+import { normaliseIndianPhone } from '@/lib/auth-client'
 import { getStoredMembers } from '@/lib/members'
 import { toLocalDateStr } from '@/lib/dates'
 import {
@@ -22,7 +23,10 @@ export async function GET(req: NextRequest) {
     const userCaps = user.role.capabilities || []
     const roleSlugLower = user.role.slug.toLowerCase()
     const isOwner = roleSlugLower === 'owner' || roleSlugLower === 'owner_admin'
-    const canViewAll = isOwner || userCaps.includes('members.view.all')
+    const canViewAll =
+      isOwner ||
+      userCaps.includes('members.view.all') ||
+      userCaps.includes('checkin.operate')
     const canViewOwn = userCaps.includes('members.view.own')
     const canViewAudit =
       isOwner ||
@@ -86,11 +90,18 @@ export async function GET(req: NextRequest) {
       }
       try {
         const { prisma } = await import('@/lib/prisma')
-        const dbInvoices = await prisma.invoice.findMany({
-          include: { payments: true },
-          orderBy: { createdAt: 'desc' },
-          take: 500,
-        })
+        const singleInvoiceId = url.searchParams.get('invoiceId')?.trim()
+        const dbInvoices = singleInvoiceId
+          ? await prisma.invoice.findMany({
+              where: { OR: [{ id: singleInvoiceId }, { invoiceNumber: singleInvoiceId }] },
+              include: { payments: true },
+              take: 5,
+            })
+          : await prisma.invoice.findMany({
+              include: { payments: true },
+              orderBy: { createdAt: 'desc' },
+              take: 500,
+            })
         return NextResponse.json({
           invoices: dbInvoices.map((inv) => ({
             id: inv.id,
@@ -340,7 +351,7 @@ export async function POST(req: NextRequest) {
     const isOwner = roleSlug === 'owner' || roleSlug === 'owner_admin'
     const { prisma } = await import('@/lib/prisma')
 
-    // Audit Log sync from lib/audit.ts
+    // Audit Log sync from lib/audit.ts (strict aud_ namespace, append-only, server-enforced actor)
     if (body.action === 'LOG_AUDIT' && body.entry) {
       const { isValidNamespaceId } = await import('@/lib/coachnote-guard')
       const entry = body.entry
@@ -350,21 +361,23 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         )
       }
-      const existingAud = await prisma.coachNote.findUnique({ where: { id: entry.id } }).catch(() => null)
-      if (existingAud && existingAud.authorId !== 'SYSTEM_AUDIT') {
-        return NextResponse.json(
-          { error: 'Forbidden: Cannot overwrite protected record.' },
-          { status: 403 }
-        )
+      const safeId = `aud_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+      const safeEntry = {
+        ...entry,
+        id: safeId,
+        actor: {
+          id: session.user.id,
+          name: session.user.name,
+          email: session.user.email || '',
+          role: session.user.role?.name || 'Staff',
+        },
       }
-      await prisma.coachNote.upsert({
-        where: { id: entry.id },
-        update: { body: JSON.stringify(entry) },
-        create: {
-          id: entry.id,
+      await prisma.coachNote.create({
+        data: {
+          id: safeId,
           authorId: 'SYSTEM_AUDIT',
-          memberId: entry.entityId || 'system',
-          body: JSON.stringify(entry),
+          memberId: safeEntry.entityId || 'system',
+          body: JSON.stringify(safeEntry),
         },
       }).catch(() => null)
       return NextResponse.json({ success: true })
@@ -373,12 +386,10 @@ export async function POST(req: NextRequest) {
     // Invoice sync from lib/billing.ts
     if (body.action === 'SYNC_INVOICE' && body.invoice) {
       const inv = body.invoice
-      const isPosInvoice =
-        Boolean(body.isPosRetail) ||
-        String(inv.invoiceNumber || '').startsWith('POS') ||
-        String(inv.notes || '').includes('POS')
+      const invNum = String(inv.invoiceNumber || '')
+      const isPosInvoice = invNum.startsWith('DNA/POS/') || invNum.startsWith('POS/') || invNum.startsWith('POS-')
       const allowFrontDeskPos =
-        String(session.user.role?.slug || '').toLowerCase() === 'front_desk' && isPosInvoice
+        String(session.user.role?.slug || '').toLowerCase() === 'front_desk' && isPosInvoice && inv.status !== 'void'
       if (!isOwner && !userCaps.includes('billing.create') && !allowFrontDeskPos) {
         return NextResponse.json(
           { error: 'Forbidden: Billing create permission required to record invoices.', code: 'FORBIDDEN' },
@@ -422,14 +433,22 @@ export async function POST(req: NextRequest) {
           effectiveInvoiceNumber = `${effectiveInvoiceNumber}-${Date.now().toString().slice(-4)}`
         }
         const safePhone = isMasked(inv.memberPhone) ? memberExists.phone : inv.memberPhone
+        const existingInvDb = await prisma.invoice
+          .findUnique({ where: { id: inv.id }, select: { status: true, paidAmountMinor: true, dueAmountMinor: true } })
+          .catch(() => null)
+        // Never allow a late pending SYNC_INVOICE to clobber an already-paid DB invoice
+        const keepPaid =
+          existingInvDb?.status === 'paid' && inv.status !== 'void'
         await prisma.invoice.upsert({
           where: { id: inv.id },
-          update: {
-            status: inv.status || 'paid',
-            paidAmountMinor: BigInt(inv.paidAmountMinor || 0),
-            dueAmountMinor: BigInt(inv.dueAmountMinor || 0),
-            ...(inv.voidReason ? { notes: inv.notes || `Voided: ${inv.voidReason}` } : {}),
-          },
+          update: keepPaid
+            ? {}
+            : {
+                status: inv.status || 'paid',
+                paidAmountMinor: BigInt(inv.paidAmountMinor || 0),
+                dueAmountMinor: BigInt(inv.dueAmountMinor || 0),
+                ...(inv.voidReason ? { notes: inv.notes || `Voided: ${inv.voidReason}` } : {}),
+              },
           create: {
             id: inv.id,
             invoiceNumber: effectiveInvoiceNumber,
@@ -532,14 +551,16 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const normalizedPhone = isMaskedPhone(m.phone) ? undefined : normaliseIndianPhone(String(m.phone))
     const upserted = await prisma.member.upsert({
       where: { id: m.id },
       update: {
+        ...(m.member_code ? { memberCode: m.member_code } : {}),
         firstName: m.first_name || m.firstName || undefined,
         lastName: m.last_name || m.lastName || undefined,
         name: m.name || `${m.first_name || ''} ${m.last_name || ''}`.trim() || undefined,
         email: m.email ?? undefined,
-        phone: isMaskedPhone(m.phone) ? undefined : m.phone,
+        phone: normalizedPhone,
         gender: m.gender ?? undefined,
         dob: m.dob !== undefined ? m.dob : undefined,
         status: m.status ?? undefined,
@@ -585,7 +606,7 @@ export async function POST(req: NextRequest) {
 
     // Immediately revoke all active sessions when a member is blacklisted
     if (m.blacklisted === true || m.status === 'blacklisted') {
-      revokeAllSessionsForUser(upserted.id)
+      await revokeAllSessionsForUser(upserted.id)
     }
 
     // Keep physical eSSL door access synchronized with blacklist / freeze / active status

@@ -72,6 +72,8 @@ export default function MembersPage() {
       list = list.filter((m) => m.status === 'active')
     } else if (statusFilter === 'expiring_soon') {
       list = list.filter((m) => m.status === 'expiring_soon')
+    } else if (statusFilter === 'grace_period') {
+      list = list.filter((m) => m.status === 'grace_period')
     } else if (statusFilter === 'at_risk') {
       list = list.filter((m) => m.status === 'inactive' || m.status === 'grace_period')
     } else if (statusFilter === 'inactive') {
@@ -355,6 +357,7 @@ export default function MembersPage() {
                 const planName = primaryPlan?.product_name || 'No active plan'
                 const initials = getInitials(member.name)
                 const isExpiring = member.status === 'expiring_soon'
+                const isFrozen = String(member.status || '').toLowerCase() === 'frozen'
                 const isInactive = member.status === 'inactive' || member.status === 'blacklisted'
                 const isGrace = member.status === 'grace_period'
 
@@ -420,7 +423,9 @@ export default function MembersPage() {
 
                     {/* Status Tag */}
                     <td className="py-2.5 px-3">
-                      {isExpiring ? (
+                      {isFrozen ? (
+                        <span className="tag-pill border-[#38BDF8]/40 bg-[#38BDF8]/15 text-[#38BDF8]">FROZEN</span>
+                      ) : isExpiring ? (
                         <span className="tag-pill tag-warn">EXPIRING</span>
                       ) : isInactive ? (
                         <span className="tag-pill tag-risk">AT RISK</span>

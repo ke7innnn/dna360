@@ -37,7 +37,7 @@ import { cn } from '@/lib/utils'
 
 export default function AttendancePage() {
   const [logs, setLogs] = useState<AccessLogEntry[]>([])
-  const [gates, setGates] = useState<GateDevice[]>([])
+  const [gates, setGates] = useState<GateDevice[]>(() => getStoredGates())
   const [search, setSearch] = useState('')
   const [decisionFilter, setDecisionFilter] = useState('all')
   const [branchFilter, setBranchFilter] = useState('pow')
@@ -92,8 +92,9 @@ export default function AttendancePage() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (Array.isArray(data?.devices) && data.devices.length > 0) {
-          setGates((prev) =>
-            prev.map((g, idx) => {
+          setGates((prev) => {
+            const base = prev.length > 0 ? prev : getStoredGates()
+            return base.map((g, idx) => {
               const dev = data.devices[idx]
               if (!dev) return g
               const mappedStatus =
@@ -104,7 +105,7 @@ export default function AttendancePage() {
                     : 'offline'
               return { ...g, status: mappedStatus }
             })
-          )
+          })
         } else {
           setGates(getStoredGates())
         }

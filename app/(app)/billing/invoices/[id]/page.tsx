@@ -38,12 +38,17 @@ export default function InvoiceDetailPage() {
       return
     }
     setLoadingRemote(true)
-    fetch('/api/members?includeInvoices=true')
+    fetch(`/api/members?includeInvoices=true&invoiceId=${encodeURIComponent(invoiceId)}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         const list = Array.isArray(data?.invoices) ? data.invoices : []
         const remote = list.find((inv: any) => inv.id === invoiceId || inv.invoiceNumber === invoiceId)
         if (remote) {
+          const totalTax = Number(remote.cgstMinor || 0) + Number(remote.sgstMinor || 0)
+          const derivedTaxRate =
+            remote.taxableMinor > 0 && Math.round((totalTax / remote.taxableMinor) * 100) >= 15
+              ? 0.18
+              : 0.05
           setInvoice({
             ...remote,
             items: remote.items || [
@@ -51,12 +56,12 @@ export default function InvoiceDetailPage() {
                 id: `li_${remote.id}`,
                 productId: 'prod_membership',
                 description: remote.notes || 'Gym Membership / Package',
-                sacCode: '999723',
+                sacCode: derivedTaxRate === 0.18 ? '998361' : '999723',
                 quantity: 1,
                 unitPriceInclusiveMinor: remote.grandTotalMinor,
                 discountMinor: 0,
                 taxableMinor: remote.taxableMinor,
-                taxRate: 0.05,
+                taxRate: derivedTaxRate,
                 cgstMinor: remote.cgstMinor,
                 sgstMinor: remote.sgstMinor,
                 totalMinor: remote.grandTotalMinor,
@@ -80,8 +85,12 @@ export default function InvoiceDetailPage() {
     fetch('/api/settings')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data?.configs?.club_profile) setProfile((prev) => ({ ...prev, ...data.configs.club_profile }))
-        if (data?.configs?.bank_details) setBank((prev) => ({ ...prev, ...data.configs.bank_details }))
+        if (data?.configs?.profile || data?.configs?.club_profile) {
+          setProfile((prev) => ({ ...prev, ...(data.configs.profile || data.configs.club_profile) }))
+        }
+        if (data?.configs?.bank || data?.configs?.bank_details) {
+          setBank((prev) => ({ ...prev, ...(data.configs.bank || data.configs.bank_details) }))
+        }
       })
       .catch(() => {})
   }, [])

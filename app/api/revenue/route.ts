@@ -27,34 +27,61 @@ export async function GET(req: NextRequest) {
       )
     }
 
-    let invoices = getStoredInvoices()
-    let memberCount = getStoredMembers().length
+    const { toLocalDateStr } = await import('@/lib/dates')
+    const currentMonth = toLocalDateStr().slice(0, 7)
 
+    let collectionsMinor = 0
+    let taxableRevenueMinor = 0
+    let cgstMinor = 0
+    let sgstMinor = 0
+    let gstLiabilityMinor = 0
+    let memberCount = getStoredMembers().length
+    let invoiceCount = 0
+
+    let usedDb = false
     if (process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
       try {
         const { prisma } = await import('@/lib/prisma')
-        const [dbInvoices, dbMemberCount] = await Promise.all([
-          prisma.invoice.findMany({
-            where: { status: { not: 'void' } },
-            select: { paidAmountMinor: true },
+        const [agg, dbMemberCount] = await Promise.all([
+          prisma.invoice.aggregate({
+            where: {
+              status: { in: ['paid', 'partially_paid'] },
+              issueDate: { startsWith: currentMonth },
+            },
+            _sum: {
+              paidAmountMinor: true,
+              taxableMinor: true,
+              cgstMinor: true,
+              sgstMinor: true,
+            },
+            _count: { id: true },
           }),
           prisma.member.count(),
         ])
         memberCount = dbMemberCount
-        invoices = dbInvoices.map(i => ({ paidAmountMinor: Number(i.paidAmountMinor || 0) })) as any
+        invoiceCount = agg._count.id || 0
+        collectionsMinor = Number(agg._sum.paidAmountMinor || 0)
+        cgstMinor = Number(agg._sum.cgstMinor || 0)
+        sgstMinor = Number(agg._sum.sgstMinor || 0)
+        gstLiabilityMinor = cgstMinor + sgstMinor
+        taxableRevenueMinor = Number(agg._sum.taxableMinor || Math.max(0, collectionsMinor - gstLiabilityMinor))
+        usedDb = true
       } catch {
         // fallback to in-memory
       }
     }
 
-    // 1. Upfront Collections MTD (total cash collected)
-    const collectionsMinor = invoices.reduce((sum, inv) => sum + inv.paidAmountMinor, 0)
-
-    // 2. GST Calculation: Back-calculation at 5% SAC 999723 (Inclusive Amount × 5 / 105)
-    const gstLiabilityMinor = Math.round((collectionsMinor * 5) / 105)
-    const taxableRevenueMinor = collectionsMinor - gstLiabilityMinor
-    const cgstMinor = Math.round(gstLiabilityMinor / 2)
-    const sgstMinor = gstLiabilityMinor - cgstMinor
+    if (!usedDb) {
+      const mtdInvoices = getStoredInvoices().filter(
+        (inv) => inv.status !== 'void' && String(inv.issueDate || '').startsWith(currentMonth)
+      )
+      invoiceCount = mtdInvoices.length
+      collectionsMinor = mtdInvoices.reduce((sum, inv) => sum + (inv.paidAmountMinor || 0), 0)
+      gstLiabilityMinor = Math.round((collectionsMinor * 5) / 105)
+      taxableRevenueMinor = collectionsMinor - gstLiabilityMinor
+      cgstMinor = Math.round(gstLiabilityMinor / 2)
+      sgstMinor = gstLiabilityMinor - cgstMinor
+    }
 
     // 3. Recognised vs Deferred Revenue:
     // Annual memberships are deferred across 12 months; 1 month recognised in current period
@@ -63,7 +90,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       currency: 'INR',
-      period: new Date().toISOString().slice(0, 7),
+      period: currentMonth,
       collectionsMinor,
       recognisedRevenueMinor,
       deferredRevenueMinor,
@@ -76,7 +103,7 @@ export async function GET(req: NextRequest) {
         ratePct: 5.0,
       },
       memberCount,
-      invoiceCount: invoices.length,
+      invoiceCount,
     })
   } catch (err: any) {
     return NextResponse.json({ error: err.message || 'Revenue calculation failed' }, { status: 500 })

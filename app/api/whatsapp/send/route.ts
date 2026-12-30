@@ -208,7 +208,7 @@ export async function POST(req: NextRequest) {
       success: true,
       channel,
       messageId,
-      recipient: formattedRecipient,
+      recipient: maskPhoneNumber(formattedRecipient),
       template: template.metaTemplateName,
     })
   } catch (err: any) {

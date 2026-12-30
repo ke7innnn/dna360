@@ -15,7 +15,7 @@ export async function GET(req: NextRequest) {
     const token = searchParams.get('hub.verify_token')
     const challenge = searchParams.get('hub.challenge')
 
-    const verifyToken = requireEnv('WHATSAPP_WEBHOOK_VERIFY_TOKEN')
+    const verifyToken = requireEnv('WHATSAPP_WEBHOOK_VERIFY_TOKEN', 8)
 
     if (mode === 'subscribe' && token === verifyToken) {
       console.log('[WhatsApp Webhook] Handshake verified successfully.')

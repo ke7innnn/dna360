@@ -90,6 +90,7 @@ export function getSystemMetrics(): SystemMetrics {
   const turnstileEntriesToday = getStoredAccessLogs().filter(
     (l) =>
       l.timestamp.startsWith(todayStr) &&
+      !String(l.reason || '').toLowerCase().includes('exit check-out') &&
       (l.decision === 'GRANTED' || l.decision === 'GRANTED_GRACE_PERIOD' || l.decision === 'MANUAL_OVERRIDE')
   ).length
 

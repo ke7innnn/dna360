@@ -223,6 +223,7 @@ function ensurePrismaHydration() {
                   'TRIAL_BOOKING',
                   'CRM_INQUIRY',
                   'FREEZE_REQUEST',
+                  'STAFF_NOTE',
                   'MEMBER_MOOD',
                   'COACHING_PREF',
                   'RAZORPAY_ORDER',
