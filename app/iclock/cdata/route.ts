@@ -24,13 +24,15 @@ export async function GET(req: NextRequest) {
   const { isFirstConnect } = await recordAdmsHeartbeatPersistent(sn, ip, 'GET /iclock/cdata')
   console.log(`[eSSL ADMS] Handshake from SN=${sn} IP=${ip || 'direct'} firstConnect=${isFirstConnect}`)
 
-  // Load persisted ATTLOG stamp so power flickers/reboots never trigger a historical ATTLOG upload flood
-  let savedStamp = '0'
+  // Load persisted ATTLOG stamp; default to '9999' on first connect so an existing gym door
+  // skips uploading years of pre-launch historical logs and jumps straight to live punches + /getrequest
+  let savedStamp = '9999'
   try {
     const stampRow = await prisma.coachNote.findUnique({ where: { id: `adms_stamp_${sn}` } })
-    if (stampRow?.body) savedStamp = stampRow.body.trim() || '0'
+    const rawStamp = stampRow?.body?.trim()
+    if (rawStamp && rawStamp !== '0') savedStamp = rawStamp
   } catch {
-    savedStamp = '0'
+    savedStamp = '9999'
   }
 
   const handshakeResponse = [
@@ -38,7 +40,7 @@ export async function GET(req: NextRequest) {
     `ATTLOGStamp=${savedStamp}`,
     `OPERLOGStamp=9999`,
     `ATTPHOTOStamp=None`,
-    `ErrorDelay=30`,
+    `ErrorDelay=10`,
     `Delay=3`,
     `TransTimes=00:00;14:05`,
     `TransInterval=1`,
@@ -98,6 +100,9 @@ export async function POST(req: NextRequest) {
     process.env.ESSL_WEBHOOK_SECRET || dbWebhookSecret || DEFAULT_ESSL_CONFIG.webhookSecret || ''
 
   let processedCount = 0
+  let forwardedLiveCount = 0
+  const postStartedAt = Date.now()
+  const staleCutoffMs = postStartedAt - 24 * 60 * 60 * 1000
 
   for (const line of lines) {
     // Skip key=value lines (e.g., OPLOG or USER lines)
@@ -113,6 +118,18 @@ export async function POST(req: NextRequest) {
     const verifyCode = (parts[3] || '1').trim() // 1 = FP, 15 = Face, 3/4 = Card
 
     if (!userPin) continue
+
+    // Fast-ack historical punches (>24h old) or excess batch items so old door memory dumps
+    // never time out Vercel and block the door's live /getrequest loop
+    const normalizedTs = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/.test(logDateTime)
+      ? `${logDateTime.replace(' ', 'T')}+05:30`
+      : logDateTime
+    const punchMs = Date.parse(normalizedTs)
+    const isStaleHistorical = !Number.isNaN(punchMs) && punchMs < staleCutoffMs
+    if (isStaleHistorical || forwardedLiveCount >= 20 || Date.now() - postStartedAt > 12_000) {
+      processedCount++
+      continue
+    }
 
     const verifyModeMap: Record<string, string> = {
       '1': 'VS_FP',
@@ -142,6 +159,7 @@ export async function POST(req: NextRequest) {
         body: JSON.stringify(syntheticPayload),
       })
       await handleEsslWebhook(internalReq)
+      forwardedLiveCount++
     } catch (err) {
       console.error('Direct ADMS scan forward error:', err)
     }
