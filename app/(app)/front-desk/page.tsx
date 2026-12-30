@@ -179,22 +179,27 @@ export default function FrontDeskPage() {
 
     const query = qrValidation.memberCode || rawText.trim()
     const normalizedQuery = query.toLowerCase()
-    const members = getStoredMembers()
+    const queryDigits = query.replace(/\D/g, '')
 
-    let found = members.find(
-      (m) =>
-        m.member_code.toLowerCase() === normalizedQuery ||
-        m.id.toLowerCase() === normalizedQuery ||
-        m.phone.includes(normalizedQuery) ||
-        m.name.toLowerCase().includes(normalizedQuery)
-    )
+    let found: Member | undefined
 
-    if (!found) {
-      try {
-        const res = await fetch(`/api/members?search=${encodeURIComponent(query)}&limit=5`)
-        const data = res.ok ? await res.json() : null
-        if (Array.isArray(data?.members) && data.members.length > 0) {
-          const remoteM = data.members[0]
+    // 1. Live-first lookup against PostgreSQL (/api/members)
+    try {
+      const res = await fetch(`/api/members?search=${encodeURIComponent(query)}&limit=10`, {
+        cache: 'no-store',
+      })
+      const data = res.ok ? await res.json() : null
+      if (Array.isArray(data?.members) && data.members.length > 0) {
+        const remoteList = data.members
+        const remoteM =
+          remoteList.find((m: any) => String(m.member_code || m.memberCode || '').toLowerCase() === normalizedQuery) ||
+          remoteList.find((m: any) => String(m.id || '').toLowerCase() === normalizedQuery) ||
+          (queryDigits.length >= 6
+            ? remoteList.find((m: any) => String(m.phone || '').replace(/\D/g, '').includes(queryDigits))
+            : undefined) ||
+          remoteList[0]
+
+        if (remoteM) {
           found = {
             ...remoteM,
             member_code: remoteM.member_code || remoteM.memberCode,
@@ -202,9 +207,21 @@ export default function FrontDeskPage() {
             attendance_streak: remoteM.attendance_streak ?? remoteM.attendanceStreak ?? 0,
           } as Member
         }
-      } catch {
-        // offline fallback
       }
+    } catch {
+      // Offline fallback to cached local member store below
+    }
+
+    // 2. Offline / cache fallback
+    if (!found) {
+      const members = getStoredMembers()
+      found = members.find(
+        (m) =>
+          m.member_code.toLowerCase() === normalizedQuery ||
+          m.id.toLowerCase() === normalizedQuery ||
+          (queryDigits.length >= 4 && m.phone.includes(queryDigits)) ||
+          m.name.toLowerCase().includes(normalizedQuery)
+      )
     }
 
     if (!found) {
@@ -252,6 +269,21 @@ export default function FrontDeskPage() {
         memberName: found.name,
         memberCode: found.member_code,
         message: 'Turnstile Access Blocked · Member is Blacklisted (Misconduct / Dues)',
+        timestamp: now,
+      }
+      setLastCheckInResult({
+        status: 'DENIED',
+        member: found,
+        message: resultPayload.message,
+        timestamp: now,
+      })
+      logCheckIn(found, 'DENIED')
+    } else if (String(found.status).toLowerCase() === 'frozen') {
+      resultPayload = {
+        status: 'DENIED',
+        memberName: found.name,
+        memberCode: found.member_code,
+        message: 'Membership Frozen · Turnstile access paused until unfreeze date',
         timestamp: now,
       }
       setLastCheckInResult({

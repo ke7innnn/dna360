@@ -28,6 +28,7 @@ import {
   syncSettingsFromRemote,
 } from '@/lib/settings'
 import { executeGymexMigration, type GymexRawRow } from '@/lib/migration'
+import { syncMembersFromRemote } from '@/lib/members'
 import { openRazorpayCheckout } from '@/lib/razorpay'
 import { getEsslConfig, saveEsslConfig, type EsslConfig } from '@/lib/essl'
 import type {
@@ -140,6 +141,7 @@ export default function SettingsPage() {
         return
       }
       setProdSyncReport(data)
+      syncMembersFromRemote(true).catch(() => {})
       toast.success(`Imported ${data.upsertedMembers} Official Powai Members!`, {
         description: `${data.activeCount} active · ${data.expiringCount} expiring · ${data.graceCount} grace · ${data.inactiveCount} inactive${data.removedDemoMembers ? ` · Removed ${data.removedDemoMembers} demo rows` : ''}`,
       })

@@ -23,6 +23,7 @@ import { normalizeIndianPhone } from '@/lib/auth'
 import { getEffectiveStatus } from '@/lib/lifecycle'
 
 const STORAGE_KEY = 'dna360_members_v5'
+const DB_SYNCED_FLAG_KEY = 'dna360_members_synced_db'
 
 const FIRST_NAMES = [
   'Arjun', 'Priya', 'Vikram', 'Rohan', 'Neha', 'Siddharth', 'Ananya', 'Rahul',
@@ -381,18 +382,24 @@ export function normalizeMember(m: any): Member {
 // ─── Storage Helpers ───
 
 let memoryMembers: Member[] = [...SEEDED_MEMBERS]
+let inFlightMemberSync: Promise<Member[] | null> | null = null
+let lastMemberSyncAt = 0
 
 export function getStoredMembers(): Member[] {
   let list = memoryMembers
   if (typeof window !== 'undefined') {
+    const isDbSynced = localStorage.getItem(DB_SYNCED_FLAG_KEY) === '1'
     const stored = localStorage.getItem(STORAGE_KEY)
     if (!stored) {
+      if (isDbSynced) {
+        return []
+      }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(SEEDED_MEMBERS))
       list = SEEDED_MEMBERS
     } else {
       try {
         const parsed = JSON.parse(stored)
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed) && (parsed.length > 0 || isDbSynced)) {
           list = parsed.map(normalizeMember)
         } else {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(SEEDED_MEMBERS))
@@ -406,11 +413,62 @@ export function getStoredMembers(): Member[] {
   return list.map(normalizeMember)
 }
 
-export function saveMembers(members: Member[]) {
+export function saveMembers(members: Member[], options?: { silent?: boolean }) {
   memoryMembers = members
   if (typeof window === 'undefined') return
   localStorage.setItem(STORAGE_KEY, JSON.stringify(members))
-  window.dispatchEvent(new Event('dna360_members_updated'))
+  if (!options?.silent) {
+    window.dispatchEvent(new Event('dna360_members_updated'))
+  }
+}
+
+export function clearSyncedMembersCache() {
+  memoryMembers = [...SEEDED_MEMBERS]
+  inFlightMemberSync = null
+  lastMemberSyncAt = 0
+  if (typeof window === 'undefined') return
+  try {
+    localStorage.removeItem(STORAGE_KEY)
+    localStorage.removeItem(DB_SYNCED_FLAG_KEY)
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function syncMembersFromRemote(force = false): Promise<Member[] | null> {
+  if (typeof window === 'undefined') return null
+  if (!force && inFlightMemberSync) return inFlightMemberSync
+  if (!force && Date.now() - lastMemberSyncAt < 15_000) {
+    return null
+  }
+
+  const run = (async () => {
+    try {
+      const res = await fetch('/api/members?limit=2000', { cache: 'no-store' })
+      if (!res.ok) return null
+      const data = await res.json().catch(() => null)
+      if (!Array.isArray(data?.members)) return null
+      if (data.source !== 'database' && data.members.length === 0) return null
+
+      const normalized = data.members.map(normalizeMember)
+      const prevSig = `${memoryMembers.length}:${memoryMembers[0]?.id || ''}:${memoryMembers[memoryMembers.length - 1]?.id || ''}`
+      const nextSig = `${normalized.length}:${normalized[0]?.id || ''}:${normalized[normalized.length - 1]?.id || ''}`
+      const wasSynced = localStorage.getItem(DB_SYNCED_FLAG_KEY) === '1'
+
+      localStorage.setItem(DB_SYNCED_FLAG_KEY, '1')
+      lastMemberSyncAt = Date.now()
+      const shouldDispatch = !wasSynced || prevSig !== nextSig || force
+      saveMembers(normalized, { silent: !shouldDispatch })
+      return normalized
+    } catch {
+      return null
+    } finally {
+      inFlightMemberSync = null
+    }
+  })()
+
+  inFlightMemberSync = run
+  return run
 }
 
 // ─── Queries ───

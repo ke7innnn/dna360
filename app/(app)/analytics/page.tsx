@@ -29,7 +29,8 @@ import { toast } from '@/components/app/ui/toast'
 
 export default function AnalyticsPage() {
   const { user, can, canRevenue } = useAuth()
-  const baseMetrics = getSystemMetrics()
+  const [metricsTick, setMetricsTick] = useState(0)
+  const baseMetrics = React.useMemo(() => getSystemMetrics(), [metricsTick])
   const [liveRevenue, setLiveRevenue] = useState<{
     collectionsMinor: number
     recognisedRevenueMinor: number
@@ -55,12 +56,15 @@ export default function AnalyticsPage() {
 
   useEffect(() => {
     syncRevenue()
+    const onMembersUpdated = () => setMetricsTick((t) => t + 1)
+    window.addEventListener('dna360_members_updated', onMembersUpdated)
+    return () => window.removeEventListener('dna360_members_updated', onMembersUpdated)
   }, [syncRevenue])
 
   useRealtimeSync({
     tables: ['Invoice', 'Payment', 'Member'],
     onSync: syncRevenue,
-    localEvents: ['dna360_invoices_updated'],
+    localEvents: ['dna360_invoices_updated', 'dna360_members_updated'],
     channelKey: 'analytics_revenue',
     enabled: canRevenue,
   })

@@ -76,7 +76,10 @@ export default function MembershipStatusReportGraph({
   const [hoverIndex, setHoverIndex] = useState<number>(11)
 
   useEffect(() => {
-    fetch('/api/members?limit=700')
+    const syncGraphMembers = () => {
+      setMembers(getStoredMembers())
+    }
+    fetch('/api/members?limit=2000')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (Array.isArray(data?.members) && data.members.length > 0) {
@@ -84,6 +87,8 @@ export default function MembershipStatusReportGraph({
         }
       })
       .catch(() => null)
+    window.addEventListener('dna360_members_updated', syncGraphMembers)
+    return () => window.removeEventListener('dna360_members_updated', syncGraphMembers)
   }, [])
 
   const chartData = useMemo(() => buildLiveMembershipSeries(members), [members])

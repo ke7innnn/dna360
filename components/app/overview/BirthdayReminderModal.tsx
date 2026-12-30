@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useMemo } from 'react'
+import React, { useMemo, useState, useEffect } from 'react'
 import {
   Cake,
   Sparkles,
@@ -67,7 +67,16 @@ export default function BirthdayReminderModal({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const members = getStoredMembers()
+  const [membersTick, setMembersTick] = useState(0)
+  useEffect(() => {
+    if (open) setMembersTick((t) => t + 1)
+  }, [open])
+  useEffect(() => {
+    const onMembersUpdated = () => setMembersTick((t) => t + 1)
+    window.addEventListener('dna360_members_updated', onMembersUpdated)
+    return () => window.removeEventListener('dna360_members_updated', onMembersUpdated)
+  }, [])
+  const members = useMemo(() => getStoredMembers(), [membersTick])
 
   const now = useMemo(() => new Date(), [])
   const targetMonth = String(now.getMonth() + 1).padStart(2, '0')
@@ -107,8 +116,29 @@ export default function BirthdayReminderModal({
 
   const celebrants = todayCelebrants.length > 0 ? todayCelebrants : monthCelebrants
 
-  const sendBirthdayWish = (member: BirthdayMember) => {
-    const cleanPhone = member.phone.replace(/\D/g, '')
+  const sendBirthdayWish = async (member: BirthdayMember) => {
+    let targetPhone = member.phone
+    if (targetPhone.includes('•')) {
+      try {
+        const res = await fetch(`/api/members/${encodeURIComponent(member.id)}/reveal-phone`, {
+          method: 'POST',
+        })
+        const data = await res.json().catch(() => null)
+        if (!res.ok || !data?.phone) {
+          toast.error(data?.error || 'Could not reveal member phone number.')
+          return
+        }
+        targetPhone = String(data.phone)
+      } catch {
+        toast.error('Network error revealing member phone number.')
+        return
+      }
+    }
+    const cleanPhone = targetPhone.replace(/\D/g, '')
+    if (!cleanPhone) {
+      toast.error('No valid phone number on file for this member.')
+      return
+    }
     const msg = encodeURIComponent(
       `🎂 Happy Birthday ${member.name}! 🎉 The entire team at DNA 360 Gym & Wellness wishes you a phenomenal year filled with peak health and vitality! Please enjoy a complimentary post-workout protein shake or guest day pass on us next time you step onto the floor. Have an extraordinary day!`
     )

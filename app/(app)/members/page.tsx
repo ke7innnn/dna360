@@ -14,7 +14,7 @@ import RenewMemberModal from '@/components/app/members/RenewMemberModal'
 import WhatsAppComposeModal from '@/components/app/whatsapp/WhatsAppComposeModal'
 import { useAuth } from '@/context/AuthContext'
 import { useRealtimeSync } from '@/hooks/useRealtimeSync'
-import { getMembers } from '@/lib/members'
+import { getMembers, normalizeMember, saveMembers } from '@/lib/members'
 import { getInitials } from '@/lib/utils'
 import { logAuditEvent } from '@/lib/audit'
 import type { Member } from '@/types/member'
@@ -80,7 +80,7 @@ export default function MembersPage() {
 
     if (planFilter !== 'all') {
       list = list.filter((m) => {
-        const ms = m.active_memberships || []
+        const ms = [...(m.active_memberships || []), ...(m.past_memberships || [])]
         return ms.some(
           (p: any) =>
             p.product_category === planFilter ||
@@ -95,8 +95,12 @@ export default function MembersPage() {
       list = list.filter((m) => m.assigned_trainer_name === trainerFilter)
     }
 
-    if (isTrainerScoped && user?.assignedClientIds) {
-      list = list.filter((m) => user.assignedClientIds?.includes(m.id) || m.id === 'mem_001')
+    if (isTrainerScoped) {
+      list = list.filter(
+        (m) =>
+          m.assigned_trainer_id === user?.id ||
+          Boolean(user?.assignedClientIds?.includes(m.id))
+      )
     }
 
     return list
@@ -110,58 +114,25 @@ export default function MembersPage() {
 
     if (typeof window !== 'undefined') {
       try {
-        const res = await fetch('/api/members?limit=700')
+        const res = await fetch('/api/members?limit=2000', { cache: 'no-store' })
         if (res.ok) {
           const data = await res.json()
-          if (data.members && Array.isArray(data.members) && data.members.length > 0) {
-            const dbMap = new Map<string, any>()
-            const seenIds = new Set<string>()
-            data.members.forEach((dbm: any) => {
-              dbMap.set(dbm.id, dbm)
-              if (dbm.memberCode) dbMap.set(dbm.memberCode, dbm)
-            })
-
-            const mergedList = localList.map((localM) => {
-              seenIds.add(localM.id)
-              const dbm = dbMap.get(localM.id) || dbMap.get(localM.member_code)
-              if (!dbm) return localM
-              return {
-                ...localM,
-                name: dbm.name || localM.name,
-                phone: dbm.phone || localM.phone,
-                email: dbm.email ?? localM.email,
-                status: (dbm.status as any) || localM.status,
-                blacklisted: dbm.blacklisted ?? localM.blacklisted,
-                blacklist_reason: dbm.blacklistReason ?? localM.blacklist_reason,
-                assigned_trainer_id: dbm.assignedTrainerId ?? localM.assigned_trainer_id,
-                assigned_trainer_name: dbm.assignedTrainerName ?? localM.assigned_trainer_name,
-                attendance_streak: dbm.attendanceStreak ?? localM.attendance_streak,
-                total_check_ins: dbm.totalCheckIns ?? localM.total_check_ins,
-                last_visit_at: dbm.lastVisitAt
-                  ? new Date(dbm.lastVisitAt).toISOString()
-                  : localM.last_visit_at,
-                adjustment_credits_remaining:
-                  dbm.adjustmentCreditsRemaining ?? localM.adjustment_credits_remaining,
-                lifetime_value: dbm.lifetimeValue ?? localM.lifetime_value,
-                special_inclusions: dbm.specialInclusions ?? localM.special_inclusions,
-                active_memberships:
-                  Array.isArray(dbm.active_memberships) && dbm.active_memberships.length > 0
-                    ? dbm.active_memberships
-                    : localM.active_memberships,
-              }
-            })
-
-            // Include newly onboarded remote-only members from Supabase
-            for (const dbm of data.members) {
-              if (!seenIds.has(dbm.id)) {
-                mergedList.unshift(dbm)
-              }
+          if (
+            Array.isArray(data.members) &&
+            (data.source === 'database' || data.members.length > 0)
+          ) {
+            const liveList: Member[] = data.members.map(normalizeMember)
+            if (!isTrainerScoped) {
+              try {
+                localStorage.setItem('dna360_members_synced_db', '1')
+              } catch {}
+              // Silent write avoids re-triggering useRealtimeSync's dna360_members_updated listener
+              saveMembers(liveList, { silent: true })
             }
-
-            setAllMembersBase(mergedList)
-            setMembers(applyMemberFilters(mergedList))
+            setAllMembersBase(liveList)
+            setMembers(applyMemberFilters(liveList))
             setSelectedMember((prev) =>
-              prev ? mergedList.find((m) => m.id === prev.id) || prev : null
+              prev ? liveList.find((m) => m.id === prev.id) || prev : null
             )
           }
         }
@@ -169,7 +140,7 @@ export default function MembersPage() {
         // Fallback to local members when offline
       }
     }
-  }, [search, statusFilter, planFilter, trainerFilter, isTrainerScoped, user?.assignedClientIds])
+  }, [search, statusFilter, planFilter, trainerFilter, isTrainerScoped, user?.id, user?.assignedClientIds])
 
   const trainerOptions = useMemo(() => {
     const names = new Set<string>()
@@ -190,42 +161,36 @@ export default function MembersPage() {
     channelKey: 'admin_members_dir',
   })
 
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
     if (!can('members.export') && user?.role.slug.toUpperCase() !== 'OWNER') {
       toast.error('Exporting member PII data is restricted to Club Owner.')
       return
     }
 
-    if (user) {
-      logAuditEvent({
-        actor: { id: user.id, name: user.name, email: user.email || user.phone, role: user.role.name },
-        action: 'EXPORT',
-        entity: 'MembersDirectory',
-        entityId: 'members_pii_csv',
-        branchId: user.branchId,
-        description: `${user.name} exported full member directory PII to CSV`,
-      })
+    try {
+      const res = await fetch('/api/members/export', { cache: 'no-store' })
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null)
+        toast.error(errData?.error || `Export failed (HTTP ${res.status})`)
+        return
+      }
+      const blob = await res.blob()
+      const disp = res.headers.get('content-disposition') || ''
+      const match = disp.match(/filename="?([^"]+)"?/)
+      const filename = match?.[1] || `dna360_members_${new Date().toISOString().slice(0, 10)}.csv`
+
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.setAttribute('href', url)
+      link.setAttribute('download', filename)
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      URL.revokeObjectURL(url)
+      toast.success('Audited members CSV exported with unmasked contacts')
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to export members CSV')
     }
-
-    const csvContent =
-      'data:text/csv;charset=utf-8,' +
-      ['Member Code,Name,Phone,Email,Status,Primary Plan,Expiry Date']
-        .concat(
-          members.map(
-            (m) =>
-              `"${m.member_code}","${m.name}","${m.phone}","${m.email || ''}","${m.status}","${m.active_memberships?.[0]?.product_name || ''}","${m.active_memberships?.[0]?.expiry_date || ''}"`
-          )
-        )
-        .join('\n')
-
-    const encodedUri = encodeURI(csvContent)
-    const link = document.createElement('a')
-    link.setAttribute('href', encodedUri)
-    link.setAttribute('download', `dna360_members_${new Date().toISOString().slice(0, 10)}.csv`)
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    toast.success('Members directory exported to CSV')
   }
 
   const activeCount = allMembersBase.filter((m) => m.status === 'active').length
@@ -386,7 +351,8 @@ export default function MembersPage() {
             </thead>
             <tbody className="divide-y divide-[var(--line)]">
               {paginatedMembers.map((member) => {
-                const planName = member.active_memberships?.[0]?.product_name || 'Annual All-Access'
+                const primaryPlan = member.active_memberships?.[0] || member.past_memberships?.[0]
+                const planName = primaryPlan?.product_name || 'No active plan'
                 const initials = getInitials(member.name)
                 const isExpiring = member.status === 'expiring_soon'
                 const isInactive = member.status === 'inactive' || member.status === 'blacklisted'
@@ -413,8 +379,8 @@ export default function MembersPage() {
                   else lastCheckinText = `${diffDays} days ago`
                 }
 
-                const expiryDateStr = member.active_memberships?.[0]?.expiry_date
-                  ? new Date(member.active_memberships[0].expiry_date).toLocaleDateString('en-GB', {
+                const expiryDateStr = primaryPlan?.expiry_date
+                  ? new Date(primaryPlan.expiry_date).toLocaleDateString('en-GB', {
                       day: 'numeric',
                       month: 'short',
                       year: '2-digit',

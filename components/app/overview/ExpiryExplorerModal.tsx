@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useEffect } from 'react'
 import {
   Calendar,
   Clock,
@@ -37,7 +37,16 @@ export default function ExpiryExplorerModal({
   initialMode?: ExpiryFilterPeriod
   onRenewMember?: (memberId: string) => void
 }) {
-  const members = getStoredMembers()
+  const [membersTick, setMembersTick] = useState(0)
+  useEffect(() => {
+    if (open) setMembersTick((t) => t + 1)
+  }, [open])
+  useEffect(() => {
+    const onMembersUpdated = () => setMembersTick((t) => t + 1)
+    window.addEventListener('dna360_members_updated', onMembersUpdated)
+    return () => window.removeEventListener('dna360_members_updated', onMembersUpdated)
+  }, [])
+  const members = useMemo(() => getStoredMembers(), [membersTick])
 
   const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), [])
   const currMonthStr = useMemo(() => new Date().toISOString().slice(0, 7), [])
@@ -53,12 +62,16 @@ export default function ExpiryExplorerModal({
   })
   const [searchQuery, setSearchQuery] = useState('')
 
-  // Compute expiring records
+  // Compute expiring records (active + expired past memberships so past date filters work)
   const allExpiringList = useMemo(() => {
     return members
-      .filter((m) => m.active_memberships && m.active_memberships.length > 0)
+      .filter(
+        (m) =>
+          (m.active_memberships && m.active_memberships.length > 0) ||
+          (m.past_memberships && m.past_memberships.length > 0)
+      )
       .map((m) => {
-        const mem = m.active_memberships[0]
+        const mem = m.active_memberships?.[0] || m.past_memberships?.[0]!
         const expiry = mem.expiry_date || todayStr
         const activation = mem.activation_date || mem.enrolment_date || todayStr
         const amount = mem.amount_paid || 4350000
@@ -117,8 +130,29 @@ export default function ExpiryExplorerModal({
     return filteredList.reduce((acc, it) => acc + it.renewalAmountMinor, 0)
   }, [filteredList])
 
-  const sendWhatsAppNotice = (item: typeof filteredList[0]) => {
-    const cleanPhone = item.phone.replace(/\D/g, '')
+  const sendWhatsAppNotice = async (item: typeof filteredList[0]) => {
+    let targetPhone = item.phone
+    if (targetPhone.includes('•')) {
+      try {
+        const res = await fetch(`/api/members/${encodeURIComponent(item.memberId)}/reveal-phone`, {
+          method: 'POST',
+        })
+        const data = await res.json().catch(() => null)
+        if (!res.ok || !data?.phone) {
+          toast.error(data?.error || 'Could not reveal member phone number.')
+          return
+        }
+        targetPhone = String(data.phone)
+      } catch {
+        toast.error('Network error revealing member phone number.')
+        return
+      }
+    }
+    const cleanPhone = targetPhone.replace(/\D/g, '')
+    if (!cleanPhone) {
+      toast.error('No valid phone number on file for this member.')
+      return
+    }
     const msg = encodeURIComponent(
       `Hello ${item.name}, greetings from DNA 360 Gym & Wellness! Your ${item.planName} expires on ${item.expiryDate}. To continue your seamless workout streak and lock in current foundation rates, your renewal amount is ${formatINR(item.renewalAmountMinor)}. Please reply here or visit the front desk to confirm your renewal!`
     )

@@ -12,6 +12,7 @@ import {
   canAccessRevenue,
 } from '@/lib/auth-client'
 import { logAuditEvent } from '@/lib/audit'
+import { clearSyncedMembersCache } from '@/lib/members'
 import { toast } from '@/components/app/ui/toast'
 
 const AUTH_STORAGE_KEY = 'dna360_active_user'
@@ -199,6 +200,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await fetch('/api/auth/logout', { method: 'POST' })
     } catch {}
 
+    clearSyncedMembersCache()
     saveUserSession(null)
     toast.success('Signed out successfully')
     if (typeof window !== 'undefined') {

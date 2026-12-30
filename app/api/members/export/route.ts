@@ -64,25 +64,29 @@ export async function GET(req: NextRequest) {
       try {
         const { prisma } = await import('@/lib/prisma')
         const dbMembers = await prisma.member.findMany({
-          include: { memberships: { where: { status: 'active' } } },
+          include: { memberships: { orderBy: { expiryDate: 'desc' }, take: 3 } },
           orderBy: { name: 'asc' },
           take: 5000,
         })
-        members = dbMembers.map(m => ({
-          id: m.id,
-          member_code: m.memberCode,
-          name: m.name,
-          phone: m.phone,
-          email: m.email,
-          gender: m.gender,
-          status: m.blacklisted ? 'blacklisted' : m.status,
-          joined_date: m.joinedDate,
-          total_check_ins: m.totalCheckIns || 0,
-          active_memberships: m.memberships.map(ms => ({
-            product_name: ms.productName,
-            expiry_date: ms.expiryDate,
-          })),
-        })) as any
+        members = dbMembers.map(m => {
+          const activeMs = m.memberships.filter(ms => ms.status === 'active')
+          const fallbackMs = m.memberships[0]
+          return {
+            id: m.id,
+            member_code: m.memberCode,
+            name: m.name,
+            phone: m.phone,
+            email: m.email,
+            gender: m.gender,
+            status: m.blacklisted ? 'blacklisted' : m.status,
+            joined_date: m.joinedDate,
+            total_check_ins: m.totalCheckIns || 0,
+            active_memberships: (activeMs.length > 0 ? activeMs : fallbackMs ? [fallbackMs] : []).map(ms => ({
+              product_name: ms.productName,
+              expiry_date: ms.expiryDate,
+            })),
+          }
+        }) as any
       } catch {
         // fallback
       }

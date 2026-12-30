@@ -1,12 +1,13 @@
 'use client'
 
-import React from 'react'
+import React, { useEffect } from 'react'
 import Sidebar, { SidebarProvider, useSidebar } from './Sidebar'
 import TopBar from './TopBar'
 import { cn } from '@/lib/utils'
 import type { RoleName } from '@/types'
 import { useAuth } from '@/context/AuthContext'
 import { usePathname } from 'next/navigation'
+import { syncMembersFromRemote } from '@/lib/members'
 
 function AppShellInner({
   children,
@@ -24,6 +25,16 @@ function AppShellInner({
     pathname === '/forgot-password' ||
     pathname === '/change-password'
   const isMemberRoute = pathname === '/m' || pathname.startsWith('/m/')
+  const isStaffUser =
+    Boolean(user) &&
+    user?.type !== 'MEMBER' &&
+    String(user?.role?.slug || '').toLowerCase() !== 'member'
+
+  useEffect(() => {
+    if (isStaffUser && !isAuthRoute && !isMemberRoute) {
+      syncMembersFromRemote().catch(() => {})
+    }
+  }, [user?.id, isStaffUser, isAuthRoute, isMemberRoute])
 
   // Render minimal mobile wrapper only on auth routes or dedicated mobile member routes (/m)
   if (isAuthRoute || isMemberRoute) {

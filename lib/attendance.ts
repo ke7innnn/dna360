@@ -245,7 +245,7 @@ export function scanTurnstilePass(query: string, gateId = 'gate_pow_01', scanTyp
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             memberId: member.id,
-            action: 'COMPLETE_WORKOUT',
+            action: 'GATE_CHECKIN',
           }),
         }).catch(() => {})
         // Trigger physical eSSL eBioServer-New Door Unlock (`DeviceCommand_UnlockDoor`)

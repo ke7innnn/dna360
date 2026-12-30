@@ -17,7 +17,7 @@ import { getProductionBiometricStaff } from '@/lib/auth'
 import { toLocalDateStr, localDateOffset } from '@/lib/dates'
 import { DEFAULT_ESSL_CONFIG } from '@/lib/essl'
 import {
-  queueAdmsCommandPersistent,
+  queueAdmsCommandsBulkPersistent,
   buildAdmsUserSyncCommand,
   buildAdmsBlockCommand,
 } from '@/lib/essl-adms-store'
@@ -101,101 +101,143 @@ export async function syncProductionMembersToDb(options: {
     status: string
   }> = []
 
-  // Upsert in batches of 40 inside transactions so serverless timeout is never hit
-  const batchSize = 40
-  for (let i = 0; i < PRODUCTION_MEMBERS.length; i += batchSize) {
-    const batch = PRODUCTION_MEMBERS.slice(i, i + batchSize)
-    await prisma.$transaction(async (tx) => {
-      for (const m of batch) {
-        const liveStatus = computeLiveMemberStatus(m.validTo, todayStr, graceCutoff, expiringCutoff)
-        const msStatus = liveStatus === 'inactive' ? 'expired' : 'active'
+  // Fetch existing prod_mem_* and prod_ms_* IDs in 2 fast parallel queries
+  const [existingMembers, existingMemberships] = await Promise.all([
+    prisma.member.findMany({
+      where: { id: { startsWith: 'prod_mem_' } },
+      select: { id: true },
+    }),
+    prisma.membership.findMany({
+      where: { id: { startsWith: 'prod_ms_' } },
+      select: { id: true },
+    }),
+  ])
+  const existingMemberIds = new Set(existingMembers.map((r) => r.id))
+  const existingMsIds = new Set(existingMemberships.map((r) => r.id))
 
-        if (liveStatus === 'active') activeCount++
-        else if (liveStatus === 'expiring_soon') expiringCount++
-        else if (liveStatus === 'grace_period') graceCount++
-        else inactiveCount++
+  const membersToCreate: Array<any> = []
+  const membersToUpdate: Array<{ id: string; data: any }> = []
+  const membershipsToCreate: Array<any> = []
+  const membershipsToUpdate: Array<{ id: string; data: any }> = []
 
-        const pad = String(m.srNo).padStart(4, '0')
-        const msId = `prod_ms_${pad}`
+  for (const m of PRODUCTION_MEMBERS) {
+    const liveStatus = computeLiveMemberStatus(m.validTo, todayStr, graceCutoff, expiringCutoff)
+    const msStatus = liveStatus === 'inactive' ? 'expired' : 'active'
 
-        // Safe idempotent upsert: never overwrites attendanceStreak, totalCheckIns,
-        // lastVisitAt, blacklisted, assignedTrainerId, or saved auth_pw_* credentials.
-        await tx.member.upsert({
-          where: { id: m.id },
-          create: {
-            id: m.id,
-            memberCode: m.memberCode,
-            firstName: m.firstName,
-            lastName: m.lastName,
-            name: m.name,
-            email: null,
-            phone: m.phone,
-            gender: m.gender,
-            dob: m.dob,
-            joinedDate: m.validFrom,
-            status: liveStatus,
-            blacklisted: false,
-            specialInclusions: m.specialInclusions,
-            referralCode: m.memberCode,
-            adjustmentCreditsRemaining: m.category === 'reformer_pilates' ? 2 : 0,
-          },
-          update: {
-            memberCode: m.memberCode,
-            firstName: m.firstName,
-            lastName: m.lastName,
-            name: m.name,
-            gender: m.gender,
-            dob: m.dob,
-            ...(m.phoneNeedsVerification ? {} : { phone: m.phone }),
-            specialInclusions: m.specialInclusions,
-            joinedDate: m.validFrom,
-          },
-        })
-        upsertedMembers++
+    if (liveStatus === 'active') activeCount++
+    else if (liveStatus === 'expiring_soon') expiringCount++
+    else if (liveStatus === 'grace_period') graceCount++
+    else inactiveCount++
 
-        await tx.membership.upsert({
-          where: { id: msId },
-          create: {
-            id: msId,
-            memberId: m.id,
-            productId: m.productId,
-            productName: m.planName,
-            category: m.category,
-            enrolmentDate: m.validFrom,
-            activationDate: m.validFrom,
-            expiryDate: m.validTo,
-            amountPaid: BigInt(0),
-            discountAmount: BigInt(0),
-            taxRate: 0.05,
-            status: msStatus,
-            sessionsTotal: m.sessionsTotal,
-            sessionsConsumed: 0,
-            sessionsRemaining: m.sessionsTotal,
-          },
-          update: {
-            productId: m.productId,
-            productName: m.planName,
-            category: m.category,
-            activationDate: m.validFrom,
-            expiryDate: m.validTo,
-            status: msStatus,
-            ...(m.sessionsTotal !== null ? { sessionsTotal: m.sessionsTotal } : {}),
-          },
-        })
-        upsertedMemberships++
+    const pad = String(m.srNo).padStart(4, '0')
+    const msId = `prod_ms_${pad}`
 
-        if (syncToDoor) {
-          doorQueueTargets.push({
-            memberCode: m.memberCode,
-            name: m.name,
-            expiryFrom: m.validFrom,
-            expiryTo: m.validTo,
-            status: liveStatus,
-          })
-        }
-      }
-    })
+    // Safe idempotent sync: never overwrites attendanceStreak, totalCheckIns,
+    // lastVisitAt, blacklisted, assignedTrainerId, or saved auth_pw_* credentials.
+    if (!existingMemberIds.has(m.id)) {
+      membersToCreate.push({
+        id: m.id,
+        memberCode: m.memberCode,
+        firstName: m.firstName,
+        lastName: m.lastName,
+        name: m.name,
+        email: null,
+        phone: m.phone,
+        gender: m.gender,
+        dob: m.dob,
+        joinedDate: m.validFrom,
+        status: liveStatus,
+        blacklisted: false,
+        specialInclusions: m.specialInclusions,
+        referralCode: m.memberCode,
+        adjustmentCreditsRemaining: m.category === 'reformer_pilates' ? 2 : 0,
+      })
+    } else {
+      membersToUpdate.push({
+        id: m.id,
+        data: {
+          memberCode: m.memberCode,
+          firstName: m.firstName,
+          lastName: m.lastName,
+          name: m.name,
+          gender: m.gender,
+          dob: m.dob,
+          ...(m.phoneNeedsVerification ? {} : { phone: m.phone }),
+          specialInclusions: m.specialInclusions,
+          joinedDate: m.validFrom,
+        },
+      })
+    }
+
+    if (!existingMsIds.has(msId)) {
+      membershipsToCreate.push({
+        id: msId,
+        memberId: m.id,
+        productId: m.productId,
+        productName: m.planName,
+        category: m.category,
+        enrolmentDate: m.validFrom,
+        activationDate: m.validFrom,
+        expiryDate: m.validTo,
+        amountPaid: BigInt(0),
+        discountAmount: BigInt(0),
+        taxRate: 0.05,
+        status: msStatus,
+        sessionsTotal: m.sessionsTotal,
+        sessionsConsumed: 0,
+        sessionsRemaining: m.sessionsTotal,
+      })
+    } else {
+      membershipsToUpdate.push({
+        id: msId,
+        data: {
+          productId: m.productId,
+          productName: m.planName,
+          category: m.category,
+          activationDate: m.validFrom,
+          expiryDate: m.validTo,
+          status: msStatus,
+          ...(m.sessionsTotal !== null ? { sessionsTotal: m.sessionsTotal } : {}),
+        },
+      })
+    }
+
+    if (syncToDoor) {
+      doorQueueTargets.push({
+        memberCode: m.memberCode,
+        name: m.name,
+        expiryFrom: m.validFrom,
+        expiryTo: m.validTo,
+        status: liveStatus,
+      })
+    }
   }
+
+  // Bulk-insert new members first (for Membership FK integrity), then new memberships
+  if (membersToCreate.length > 0) {
+    await prisma.member.createMany({ data: membersToCreate, skipDuplicates: true })
+  }
+  if (membershipsToCreate.length > 0) {
+    await prisma.membership.createMany({ data: membershipsToCreate, skipDuplicates: true })
+  }
+
+  // Execute re-sync updates in parallel chunks of 25 (no long interactive $transaction)
+  const updateChunkSize = 25
+  for (let i = 0; i < membersToUpdate.length; i += updateChunkSize) {
+    const chunk = membersToUpdate.slice(i, i + updateChunkSize)
+    await Promise.all(
+      chunk.map((item) => prisma.member.update({ where: { id: item.id }, data: item.data }))
+    )
+  }
+  for (let i = 0; i < membershipsToUpdate.length; i += updateChunkSize) {
+    const chunk = membershipsToUpdate.slice(i, i + updateChunkSize)
+    await Promise.all(
+      chunk.map((item) => prisma.membership.update({ where: { id: item.id }, data: item.data }))
+    )
+  }
+
+  upsertedMembers = PRODUCTION_MEMBERS.length
+  upsertedMemberships = PRODUCTION_MEMBERS.length
 
   // Safely remove synthetic demo seed members that have ZERO real invoices
   let removedDemoMembers = 0
@@ -237,12 +279,12 @@ export async function syncProductionMembersToDb(options: {
       // use default SN
     }
 
+    const allDoorCommands: string[] = []
     for (const target of doorQueueTargets) {
       if (target.status === 'inactive') {
-        await queueAdmsCommandPersistent(deviceCode, buildAdmsBlockCommand(target.memberCode, 'Block'))
+        allDoorCommands.push(buildAdmsBlockCommand(target.memberCode, 'Block'))
       } else {
-        await queueAdmsCommandPersistent(
-          deviceCode,
+        allDoorCommands.push(
           buildAdmsUserSyncCommand({
             memberCode: target.memberCode,
             name: target.name,
@@ -258,8 +300,7 @@ export async function syncProductionMembersToDb(options: {
       (s) => s.status === 'active' && s.biometricPin
     )
     for (const s of staffTargets) {
-      await queueAdmsCommandPersistent(
-        deviceCode,
+      allDoorCommands.push(
         buildAdmsUserSyncCommand({
           memberCode: s.biometricPin!,
           name: s.name,
@@ -268,6 +309,12 @@ export async function syncProductionMembersToDb(options: {
         })
       )
       staffDoorQueuedCount++
+    }
+
+    if (allDoorCommands.length > 0) {
+      await queueAdmsCommandsBulkPersistent(deviceCode, allDoorCommands, {
+        replacePendingUserSync: true,
+      })
     }
   }
 

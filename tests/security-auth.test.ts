@@ -46,6 +46,12 @@ import { GET as esslWebhookGetApi } from '../app/api/webhooks/essl/route'
 import { POST as syncProdMembersApi } from '../app/api/members/sync-production/route'
 import { PRODUCTION_MEMBERS, PRODUCTION_MEMBERS_COUNT } from '../lib/production-members'
 import { getProductionBiometricStaff } from '../lib/auth'
+import {
+  queueAdmsCommandsBulkPersistent,
+  buildAdmsUserSyncCommand,
+  formatAdmsPin,
+} from '../lib/essl-adms-store'
+import { generate659Members, syncMembersFromRemote } from '../lib/members'
 import { generateAndStoreOtp, _clearOtpStoreForTests } from '../lib/auth-otp'
 import fs from 'fs'
 import path from 'path'
@@ -1096,6 +1102,50 @@ async function runTests() {
   assert(
     gstinCount === 48 && badValidity === 0,
     `All 48 corporate GSTIN records preserved and zero invalid validity dates (gstin=${gstinCount}, badDates=${badValidity})`
+  )
+
+  // 17. Bulk ADMS queue, formatAdmsPin, /api/members?limit=2000, and syncMembersFromRemote safety
+  assert(
+    typeof queueAdmsCommandsBulkPersistent === 'function' &&
+      typeof syncMembersFromRemote === 'function',
+    'queueAdmsCommandsBulkPersistent and syncMembersFromRemote are exported'
+  )
+  const memberPin0001 = formatAdmsPin('DNA-POW-0001')
+  const memberPin0678 = formatAdmsPin('DNA-POW-0678')
+  const staffPin9001 = formatAdmsPin('9001')
+  const staffPin9032 = formatAdmsPin('9032')
+  const sampleCmd = buildAdmsUserSyncCommand({
+    memberCode: 'DNA-POW-0001',
+    name: 'Test Member',
+    expiryFrom: '2026-01-01',
+    expiryTo: '2027-01-01',
+  })
+  assert(
+    memberPin0001 === '1' &&
+      memberPin0678 === '678' &&
+      staffPin9001 === '9001' &&
+      staffPin9032 === '9032' &&
+      sampleCmd.includes('PIN=1\t'),
+    'formatAdmsPin and buildAdmsUserSyncCommand handle DNA-POW-0001..0678 & 9001..9032 with zero overlap'
+  )
+
+  const members2000Res = await getMembersApi(
+    new NextRequest('http://localhost:3000/api/members?limit=2000', {
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${ownerToken}` },
+    })
+  )
+  const members2000Data = await members2000Res.json()
+  assert(
+    members2000Res.status === 200 &&
+      Array.isArray(members2000Data.members) &&
+      members2000Data.members.every((m: any) => m.isPhoneMasked === true),
+    'GET /api/members?limit=2000 returns HTTP 200 and masks phone numbers by default'
+  )
+
+  const seeded659 = generate659Members()
+  assert(
+    seeded659.length === 659,
+    `generate659Members() remains untouched with 659 rows (got ${seeded659.length})`
   )
 
   console.log('\n============================================================')

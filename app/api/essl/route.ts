@@ -19,11 +19,13 @@ import {
 import {
   getAdmsDeviceStatus,
   queueAdmsCommandPersistent,
+  queueAdmsCommandsBulkPersistent,
   buildAdmsUserSyncCommand,
   buildAdmsBlockCommand,
 } from '@/lib/essl-adms-store'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 async function getPersistedEsslConfig(override?: Partial<EsslConfig>): Promise<EsslConfig> {
   try {
@@ -138,16 +140,16 @@ export async function POST(req: NextRequest) {
       const staffList = getProductionBiometricStaff().filter((s) => s.status === 'active' && s.biometricPin)
       const targetDevices = [cfg.deviceCode, cfg.secondaryDeviceCode].filter(Boolean) as string[]
 
-      for (const s of staffList) {
-        const cmd = buildAdmsUserSyncCommand({
+      const staffCmds = staffList.map((s) =>
+        buildAdmsUserSyncCommand({
           memberCode: s.biometricPin!,
           name: s.name,
           expiryFrom: todayStr,
           expiryTo: '2099-12-31',
         })
-        for (const sn of targetDevices) {
-          await queueAdmsCommandPersistent(sn, cmd)
-        }
+      )
+      for (const sn of targetDevices) {
+        await queueAdmsCommandsBulkPersistent(sn, staffCmds)
       }
 
       return NextResponse.json({
@@ -477,29 +479,30 @@ export async function POST(req: NextRequest) {
           expiryTo: m.memberships[0]!.expiryDate!,
         }))
 
-      let lastSoap = null
-      for (let i = 0; i < syncTargets.length; i++) {
-        const m = syncTargets[i]
-        await queueAdmsCommandPersistent(cfg.deviceCode, buildAdmsUserSyncCommand(m))
-        if (i < 5) {
-          lastSoap = await esslSyncMemberWithExpiry(m, cfg)
-        }
-      }
-
       // Also push all 32 active production employees with collision-free 9001..9032 PINs
       const staffTargets = getProductionBiometricStaff().filter(
         (s) => s.status === 'active' && s.biometricPin
       )
-      for (const s of staffTargets) {
-        await queueAdmsCommandPersistent(
-          cfg.deviceCode,
+      const allCommands: string[] = [
+        ...syncTargets.map((m) => buildAdmsUserSyncCommand(m)),
+        ...staffTargets.map((s) =>
           buildAdmsUserSyncCommand({
             memberCode: s.biometricPin!,
             name: s.name,
             expiryFrom: todayStr,
             expiryTo: '2099-12-31',
           })
-        )
+        ),
+      ]
+      if (allCommands.length > 0) {
+        await queueAdmsCommandsBulkPersistent(cfg.deviceCode, allCommands, {
+          replacePendingUserSync: true,
+        })
+      }
+
+      let lastSoap = null
+      for (let i = 0; i < Math.min(5, syncTargets.length); i++) {
+        lastSoap = await esslSyncMemberWithExpiry(syncTargets[i], cfg)
       }
 
       const updatedCfg: EsslConfig = {

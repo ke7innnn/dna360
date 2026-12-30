@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
     const url = new URL(req.url)
     const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10))
     const rawSize = url.searchParams.get('limit') || url.searchParams.get('pageSize') || '20'
-    const pageSize = Math.min(1000, Math.max(1, parseInt(rawSize, 10) || 20))
+    const pageSize = Math.min(2500, Math.max(1, parseInt(rawSize, 10) || 20))
     const search = url.searchParams.get('search')?.toLowerCase().trim() || ''
     const statusFilter = url.searchParams.get('status') || 'all'
     const unmaskPii = url.searchParams.get('unmasked') === 'true' && isOwner
@@ -157,7 +157,8 @@ export async function GET(req: NextRequest) {
                 where,
                 include: {
                   memberships: {
-                    where: { status: 'active' },
+                    orderBy: { expiryDate: 'desc' },
+                    take: 5,
                   },
                 },
                 skip: (page - 1) * pageSize,
@@ -165,6 +166,21 @@ export async function GET(req: NextRequest) {
                 orderBy: { name: 'asc' },
               })
             : []
+
+        const mapMs = (ms: any) => ({
+          id: ms.id,
+          product_id: ms.productId,
+          product_name: ms.productName,
+          product_category: ms.category,
+          enrolment_date: ms.enrolmentDate,
+          activation_date: ms.activationDate,
+          expiry_date: ms.expiryDate,
+          amount_paid: Number(ms.amountPaid || 0),
+          status: ms.status,
+          sessions_remaining: ms.sessionsRemaining,
+          sessions_total: ms.sessionsTotal,
+          sessions_consumed: ms.sessionsConsumed ?? 0,
+        })
 
         const sanitizedRecords = dbRecords.map(m => ({
           id: m.id,
@@ -195,20 +211,8 @@ export async function GET(req: NextRequest) {
           lifetimeValue: Number(m.lifetimeValue || 0),
           special_inclusions: m.specialInclusions,
           specialInclusions: m.specialInclusions,
-          active_memberships: m.memberships.map(ms => ({
-            id: ms.id,
-            product_id: ms.productId,
-            product_name: ms.productName,
-            product_category: ms.category,
-            enrolment_date: ms.enrolmentDate,
-            activation_date: ms.activationDate,
-            expiry_date: ms.expiryDate,
-            amount_paid: Number(ms.amountPaid || 0),
-            status: ms.status,
-            sessions_remaining: ms.sessionsRemaining,
-            sessions_total: ms.sessionsTotal,
-            sessions_consumed: ms.sessionsConsumed ?? 0,
-          })),
+          active_memberships: m.memberships.filter((ms) => ms.status === 'active').map(mapMs),
+          past_memberships: m.memberships.filter((ms) => ms.status !== 'active').map(mapMs),
           assigned_trainer_id: m.assignedTrainerId,
           assignedTrainerId: m.assignedTrainerId,
           assigned_trainer_name: m.assignedTrainerName,
@@ -216,6 +220,7 @@ export async function GET(req: NextRequest) {
         }))
 
         return NextResponse.json({
+          source: 'database',
           members: sanitizedRecords,
           pagination: {
             page,

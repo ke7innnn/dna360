@@ -46,7 +46,7 @@ export default function FloorOverviewPage() {
     setRefreshTick((t) => t + 1)
     syncAccessLogsFromRemote().catch(() => {})
 
-    fetch('/api/members?limit=700')
+    fetch('/api/members?limit=2000')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (Array.isArray(data?.members)) setRemoteMembers(data.members)

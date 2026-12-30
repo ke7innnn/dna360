@@ -50,7 +50,7 @@ export default function InBodyAnalyticsPage() {
   const [scanNotes, setScanNotes] = useState('')
 
   useEffect(() => {
-    fetch('/api/members?limit=200')
+    fetch('/api/members?limit=2000')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         const list = Array.isArray(data?.members) ? data.members : []
