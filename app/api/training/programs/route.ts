@@ -15,7 +15,7 @@ export async function GET(req: NextRequest) {
 
     try {
       const dbMemberPrograms = await prisma.memberProgram.findMany({
-        where: { memberId: auth.user!.id },
+        where: { memberId: auth.user!.id, status: 'ACTIVE' },
         orderBy: { startDate: 'desc' },
       })
       if (dbMemberPrograms.length > 0) {
@@ -72,6 +72,10 @@ export async function POST(req: NextRequest) {
       if (result.memberProgram) {
         const mp = result.memberProgram
         try {
+          await prisma.memberProgram.updateMany({
+            where: { memberId: mp.memberId, status: 'ACTIVE' },
+            data: { status: 'ARCHIVED' },
+          })
           await prisma.memberProgram.upsert({
             where: { id: mp.id },
             update: {

@@ -19,6 +19,7 @@ import type { MembershipRecord } from '@/types/member'
 import type { Entitlement, EntitlementState } from '@/types/entitlement'
 import type { Product } from '@/types/product'
 import { logAuditEvent } from '@/lib/audit'
+import { toLocalDateStr } from '@/lib/dates'
 
 // ─── Configuration (from settings, with defaults) ───
 
@@ -75,7 +76,7 @@ function daysBetween(dateStr1?: string | null, dateStr2?: string | null): number
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return toLocalDateStr()
 }
 
 // ─── Lifecycle Operations ───

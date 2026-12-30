@@ -35,11 +35,29 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json()
     const {
-      phone,
+      phone: rawPhone,
+      memberId,
       metaTemplateName,
       language = 'en',
       variables = {},
     } = body
+
+    let phone = typeof rawPhone === 'string' ? rawPhone : ''
+    // Server-side unmasked phone lookup when UI holds a masked list phone ('+91 ••••• •4321')
+    if ((!phone || /[*X•]/.test(phone)) && memberId && process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
+      try {
+        const { prisma } = await import('@/lib/prisma')
+        const dbMem = await prisma.member.findUnique({
+          where: { id: String(memberId) },
+          select: { phone: true },
+        })
+        if (dbMem?.phone) {
+          phone = dbMem.phone
+        }
+      } catch {
+        // leave phone as-is so validation returns clean 400
+      }
+    }
 
     if (!phone) {
       return NextResponse.json(

@@ -439,7 +439,8 @@ export async function dispatchWhatsAppMessage(params: {
   }
 
   const cleanPhone = (params.phone || '').replace(/[^0-9]/g, '')
-  if (cleanPhone.length < 10 || cleanPhone.length > 15) {
+  const isMaskedWithMemberId = Boolean(params.memberId) && /[*X•]/.test(params.phone || '')
+  if (!isMaskedWithMemberId && (cleanPhone.length < 10 || cleanPhone.length > 15)) {
     return {
       success: false,
       error: 'Valid 10-15 digit recipient phone number is required.',

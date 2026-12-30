@@ -92,7 +92,11 @@ export async function POST(req: NextRequest) {
     }
 
     let inquiryId = `lead_supa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-    if (callerIsCrmStaff && typeof body.id === 'string' && body.id.startsWith('lead_')) {
+    if (
+      callerIsCrmStaff &&
+      typeof body.id === 'string' &&
+      (body.id.startsWith('lead_') || body.id.startsWith('crm_'))
+    ) {
       try {
         const { prisma } = await import('@/lib/prisma')
         const existing = await prisma.coachNote.findUnique({ where: { id: body.id } }).catch(() => null)
@@ -218,7 +222,7 @@ export async function PATCH(req: NextRequest) {
         where: { id },
         data: { body: JSON.stringify(merged) },
       })
-    } else if (body.name && body.phone && String(id).startsWith('lead_')) {
+    } else if (body.name && body.phone && (String(id).startsWith('lead_') || String(id).startsWith('crm_'))) {
       await prisma.coachNote.create({
         data: {
           id,

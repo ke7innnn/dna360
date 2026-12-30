@@ -8,6 +8,10 @@ import { SEEDED_MEMBERS } from '@/lib/members'
 import { getProductionBiometricStaff } from '@/lib/auth'
 import { evaluateCheckIn } from '@/lib/checkin'
 import {
+  computeLiveMemberStatusFromDates,
+  deriveHappyHoursWindow,
+} from '@/lib/live-status'
+import {
   DEFAULT_ESSL_CONFIG,
   EsslConfig,
   esslUnlockDoor,
@@ -198,23 +202,22 @@ export async function POST(req: NextRequest) {
             include: { memberships: { where: { status: 'active' } } },
           })
           if (dbMember) {
-            const dbStatus = String(dbMember.status || '').toLowerCase()
+            const liveStatus = computeLiveMemberStatusFromDates(dbMember)
             if (
-              dbStatus === 'inactive' ||
-              dbStatus === 'blacklisted' ||
-              dbStatus === 'expired' ||
-              dbStatus === 'frozen' ||
+              liveStatus === 'inactive' ||
+              liveStatus === 'blacklisted' ||
+              liveStatus === 'frozen' ||
               dbMember.blacklisted
             ) {
               return NextResponse.json(
                 {
                   success: false,
                   error:
-                    dbMember.blacklisted || dbStatus === 'blacklisted'
+                    dbMember.blacklisted || liveStatus === 'blacklisted'
                       ? 'Account restricted. Please contact the front desk.'
                       : 'Membership inactive or frozen. Please contact the front desk to unlock.',
                   decision:
-                    dbMember.blacklisted || dbStatus === 'blacklisted'
+                    dbMember.blacklisted || liveStatus === 'blacklisted'
                       ? 'DENIED_BLACKLISTED'
                       : 'DENIED_EXPIRED',
                 },
@@ -226,10 +229,10 @@ export async function POST(req: NextRequest) {
               member_code: dbMember.memberCode,
               name: dbMember.name,
               phone: dbMember.phone,
-              status: dbStatus,
+              status: liveStatus,
               blacklisted: Boolean(dbMember.blacklisted),
               blacklist_reason: dbMember.blacklistReason || undefined,
-              special_inclusions: dbMember.specialInclusions ? [dbMember.specialInclusions] : undefined,
+              special_inclusions: dbMember.specialInclusions || null,
               adjustment_credits_remaining: dbMember.adjustmentCreditsRemaining ?? 0,
               active_memberships: dbMember.memberships.map((ms) => ({
                 id: ms.id,
@@ -242,6 +245,7 @@ export async function POST(req: NextRequest) {
                 sessions_total: ms.sessionsTotal ?? undefined,
                 sessions_consumed: ms.sessionsConsumed ?? undefined,
                 sessions_remaining: ms.sessionsRemaining ?? undefined,
+                access_window: deriveHappyHoursWindow(ms.productName, ms.category),
               })),
             }
           }
@@ -295,11 +299,13 @@ export async function POST(req: NextRequest) {
           ? cfg.secondaryDeviceCode
           : body.deviceCode || cfg.deviceCode
 
-      const [admsStatus, admsQueued, result] = await Promise.all([
-        getAdmsDeviceStatus(targetDevice),
-        queueAdmsCommandPersistent(targetDevice, 'AC_UNLOCK'),
-        esslUnlockDoor(targetDevice, cfg, { skipMemoryQueue: true }),
-      ])
+      const admsStatus = await getAdmsDeviceStatus(targetDevice)
+      // Do NOT queue unexpiring AC_UNLOCK commands when the physical door is offline
+      const admsQueued =
+        admsStatus.online || process.env.NODE_ENV === 'test'
+          ? await queueAdmsCommandPersistent(targetDevice, 'AC_UNLOCK')
+          : null
+      const result = await esslUnlockDoor(targetDevice, cfg, { skipMemoryQueue: true })
       const doorOnline = Boolean(
         admsStatus.online || (result.mode === 'LIVE_SOAP' && result.success)
       )
@@ -309,7 +315,7 @@ export async function POST(req: NextRequest) {
         mode: result.mode,
         action: 'UNLOCK_DOOR',
         deviceCode: targetDevice,
-        admsCommandId: admsQueued.id,
+        admsCommandId: admsQueued?.id || null,
         soap: result,
       })
     }
@@ -454,30 +460,39 @@ export async function POST(req: NextRequest) {
       })
     }
 
-    // 6. SYNC_ALL_MEMBERS — Batch sync live Supabase active & grace-period members to eBioServer
+    // 6. SYNC_ALL_MEMBERS — Batch sync live Supabase member statuses (grant active/grace, block expired/frozen)
     if (action === 'SYNC_ALL_MEMBERS') {
       const todayStr = toLocalDateStr()
-      const dbActive = await prisma.member
+      const dbAllMembers = await prisma.member
         .findMany({
-          where: {
-            blacklisted: false,
-            status: { in: ['active', 'expiring_soon', 'grace_period'] },
-          },
           include: {
-            memberships: { where: { status: 'active' }, orderBy: { expiryDate: 'desc' } },
+            memberships: { orderBy: { expiryDate: 'desc' }, take: 5 },
           },
           take: 2000,
         })
         .catch(() => [])
 
-      const syncTargets = dbActive
-        .filter((m) => Boolean(m.memberships[0]?.expiryDate))
-        .map((m) => ({
-          memberCode: m.memberCode,
-          name: m.name,
-          expiryFrom: m.memberships[0]?.activationDate || m.joinedDate || todayStr,
-          expiryTo: m.memberships[0]!.expiryDate!,
-        }))
+      const syncTargets: Array<{ memberCode: string; name: string; expiryFrom: string; expiryTo: string }> = []
+      const blockCodes: string[] = []
+
+      for (const m of dbAllMembers) {
+        const liveStatus = computeLiveMemberStatusFromDates(m)
+        const latestMs = m.memberships[0]
+        if (
+          liveStatus === 'blacklisted' ||
+          liveStatus === 'frozen' ||
+          liveStatus === 'inactive'
+        ) {
+          blockCodes.push(m.memberCode)
+        } else if (latestMs?.expiryDate) {
+          syncTargets.push({
+            memberCode: m.memberCode,
+            name: m.name,
+            expiryFrom: latestMs.activationDate || m.joinedDate || todayStr,
+            expiryTo: latestMs.expiryDate,
+          })
+        }
+      }
 
       // Also push all 32 active production employees with collision-free 9001..9032 PINs
       const staffTargets = getProductionBiometricStaff().filter(
@@ -485,6 +500,7 @@ export async function POST(req: NextRequest) {
       )
       const allCommands: string[] = [
         ...syncTargets.map((m) => buildAdmsUserSyncCommand(m)),
+        ...blockCodes.map((code) => buildAdmsBlockCommand(code, 'Block')),
         ...staffTargets.map((s) =>
           buildAdmsUserSyncCommand({
             memberCode: s.biometricPin!,

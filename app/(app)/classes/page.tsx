@@ -41,10 +41,16 @@ export default function ClassesPage() {
   const [bookModalSession, setBookModalSession] = useState<ClassSession | null>(null)
 
   const refreshClasses = React.useCallback(async () => {
+    const HIIT_CATS = new Set(['fitzone', 'crossfit', 'mma', 'hyrox', 'hiit_strength'])
+    const matchesCat = (cat: string) =>
+      categoryFilter === 'all'
+        ? true
+        : categoryFilter === 'hiit_strength'
+          ? HIIT_CATS.has(cat)
+          : cat === categoryFilter
+
     // 1. Instant local render
-    const list = getSessions({
-      category: categoryFilter !== 'all' ? categoryFilter : undefined,
-    })
+    const list = getSessions().filter((s) => matchesCat(s.category))
     setSessions(list)
     setSelectedSession((prev) => (prev ? list.find((s) => s.id === prev.id) || prev : null))
     setStudios(getStoredStudios())
@@ -59,9 +65,7 @@ export default function ClassesPage() {
             try {
               localStorage.setItem('dna360_class_sessions_v2', JSON.stringify(data.sessions))
             } catch {}
-            const filtered = categoryFilter !== 'all'
-              ? data.sessions.filter((s: ClassSession) => s.category === categoryFilter)
-              : data.sessions
+            const filtered = data.sessions.filter((s: ClassSession) => matchesCat(s.category))
             setSessions(filtered)
             setSelectedSession((prev) => (prev ? data.sessions.find((s: ClassSession) => s.id === prev.id) || null : null))
           }

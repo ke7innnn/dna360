@@ -11,6 +11,7 @@ import {
   clearAttempts,
 } from '@/lib/rate-limit'
 import { SEEDED_USERS, SEEDED_ROLE_DEFINITIONS, SEEDED_DEFAULT_PASSWORD_HASH, normaliseIndianPhone, getRoleDefaultRedirect } from '@/lib/auth'
+import { computeLiveMemberStatusFromDates } from '@/lib/live-status'
 import { getStoredMembers } from '@/lib/members'
 import { logAuditEvent } from '@/lib/audit'
 import { supabase } from '@/lib/supabase'
@@ -134,6 +135,9 @@ export async function POST(req: NextRequest) {
                   { name: { equals: cleanId, mode: 'insensitive' } },
                 ],
               },
+              include: {
+                memberships: { orderBy: { expiryDate: 'desc' }, take: 5 },
+              },
             })
             if (dbMember) {
               found = {
@@ -142,7 +146,7 @@ export async function POST(req: NextRequest) {
                 email: dbMember.email,
                 phone: dbMember.phone,
                 member_code: dbMember.memberCode,
-                status: dbMember.blacklisted ? 'blacklisted' : dbMember.status,
+                status: computeLiveMemberStatusFromDates(dbMember),
               }
             }
           } catch {}
@@ -244,11 +248,24 @@ export async function POST(req: NextRequest) {
         // Initial onboarding pattern allowed ONLY for CSV-imported Member accounts with no custom password yet
         // Forces mandatory password change on first login so <FirstName>@123 stops working permanently after onboarding.
         if (!authenticated && isMemberAccount) {
-          const nameParts = (matchedUser.name || '').trim().split(/\s+/)
+          const nameParts = (matchedUser.name || '')
+            .trim()
+            .split(/\s+/)
+            .map((part: string) => part.replace(/[^a-zA-Z0-9]/g, ''))
+            .filter(Boolean)
           const rawFirst = nameParts[0] || 'User'
-          const cleanFirst = rawFirst.charAt(0).toUpperCase() + rawFirst.slice(1).toLowerCase()
-          const expectedFormatPass = `${cleanFirst}@123`
-          if (password === expectedFormatPass || password.toLowerCase() === expectedFormatPass.toLowerCase()) {
+          const candidates = new Set<string>([
+            `${rawFirst.charAt(0).toUpperCase()}${rawFirst.slice(1).toLowerCase()}@123`,
+          ])
+          if (
+            nameParts.length >= 2 &&
+            /^(dr|mr|ms|mrs|prof)$/i.test(rawFirst)
+          ) {
+            const second = nameParts[1]
+            candidates.add(`${second.charAt(0).toUpperCase()}${second.slice(1).toLowerCase()}@123`)
+          }
+          const lowerPass = password.toLowerCase()
+          if (Array.from(candidates).some((c) => c.toLowerCase() === lowerPass)) {
             authenticated = true
             mustChangePassword = true
           }
@@ -287,7 +304,7 @@ export async function POST(req: NextRequest) {
             designation: meta.roleName || matchedUser?.designation || roleDef.name,
             branchId: 'pow',
             branches: [SEEDED_USERS[0].branches[0]],
-            status: 'active',
+            status: matchedUser?.status === 'inactive' ? 'inactive' : 'active',
             can_view_revenue: userRoleSlug === 'owner_admin' || userRoleSlug === 'owner' || Boolean(matchedUser?.can_view_revenue),
             assignedClientIds: matchedUser?.assignedClientIds,
             requires_login: true,

@@ -7,6 +7,11 @@ import { SEEDED_MEMBERS, normalizeMember } from '@/lib/members'
 import { evaluateCheckIn } from '@/lib/checkin'
 import { validateAndConsumeQrToken } from '@/lib/qr-security'
 import {
+  computeLiveMemberStatusFromDates,
+  deriveHappyHoursWindow,
+} from '@/lib/live-status'
+import { toLocalDateStr, localDateOffset } from '@/lib/dates'
+import {
   DEFAULT_ESSL_CONFIG,
   EsslConfig,
   esslUnlockDoor,
@@ -449,13 +454,13 @@ export async function POST(req: NextRequest) {
           gender: (dbMember.gender || 'other').toLowerCase(),
           dob: dbMember.dob || '',
           joined_date: dbMember.joinedDate,
-          status: (dbMember.status || 'active').toLowerCase(),
+          status: computeLiveMemberStatusFromDates(dbMember),
           blacklisted: Boolean(dbMember.blacklisted),
           blacklist_reason: dbMember.blacklistReason || null,
           attendance_streak: dbMember.attendanceStreak || 0,
           total_check_ins: dbMember.totalCheckIns || 0,
           last_visit_at: dbMember.lastVisitAt?.toISOString() || undefined,
-          special_inclusions: dbMember.specialInclusions ? [dbMember.specialInclusions] : undefined,
+          special_inclusions: dbMember.specialInclusions || null,
           adjustment_credits_remaining: dbMember.adjustmentCreditsRemaining ?? 0,
           active_memberships: dbMember.memberships
             .filter((ms) => ms.status === 'active')
@@ -480,7 +485,7 @@ export async function POST(req: NextRequest) {
               sessions_total: ms.sessionsTotal ?? null,
               sessions_consumed: ms.sessionsConsumed ?? null,
               sessions_remaining: ms.sessionsRemaining ?? null,
-              access_window: null,
+              access_window: deriveHappyHoursWindow(ms.productName, ms.category),
               void_reason: null,
               voided_by: null,
               voided_at: null,
@@ -596,21 +601,39 @@ export async function POST(req: NextRequest) {
     // 3. Trigger physical eSSL Door Unlock (`AC_UNLOCK` + `DeviceCommand_UnlockDoor`) or Block
     let soapResult = null
     if (isGranted) {
-      await queueAdmsCommandPersistent(deviceCode, 'AC_UNLOCK')
-      soapResult = await esslUnlockDoor(deviceCode, cfg)
-      // Update attendance streak & check-in count in Prisma
-      await prisma.member
-        .updateMany({
-          where: {
-            OR: [{ id: matchedMember.id }, { phone: matchedMember.phone }],
-          },
-          data: {
-            attendanceStreak: { increment: 1 },
-            totalCheckIns: { increment: 1 },
-            lastVisitAt: new Date().toISOString(),
-          },
-        })
-        .catch(() => {})
+      // Avoid firing a redundant relay unlock 2s after an internal ADMS biometric punch already opened the door
+      const alreadyUnlockedLocally = isVerifiedInternalAdms && scanType === 'Biometric'
+      if (!alreadyUnlockedLocally) {
+        await queueAdmsCommandPersistent(deviceCode, 'AC_UNLOCK')
+        soapResult = await esslUnlockDoor(deviceCode, cfg, { skipMemoryQueue: true })
+      }
+      // Update attendance streak & check-in count in Prisma with 30-min cooldown & real IST streak logic
+      const now = new Date()
+      const lastVisitMs = matchedMember.last_visit_at ? new Date(matchedMember.last_visit_at).getTime() : 0
+      const outsideCooldown = !lastVisitMs || now.getTime() - lastVisitMs >= 30 * 60 * 1000
+      if (outsideCooldown) {
+        const todayLocal = toLocalDateStr(now)
+        const yesterdayLocal = localDateOffset(-1)
+        const lastLocal = lastVisitMs ? toLocalDateStr(new Date(lastVisitMs)) : null
+        const nextStreak =
+          lastLocal === todayLocal
+            ? Math.max(1, matchedMember.attendance_streak || 0)
+            : lastLocal === yesterdayLocal
+              ? (matchedMember.attendance_streak || 0) + 1
+              : 1
+        await prisma.member
+          .updateMany({
+            where: {
+              OR: [{ id: matchedMember.id }, { phone: matchedMember.phone }],
+            },
+            data: {
+              attendanceStreak: nextStreak,
+              totalCheckIns: { increment: 1 },
+              lastVisitAt: now,
+            },
+          })
+          .catch(() => {})
+      }
     } else {
       await queueAdmsCommandPersistent(deviceCode, buildAdmsBlockCommand(matchedMember.member_code, 'Block'))
       soapResult = await esslBlockUnblockMember(matchedMember.member_code, 'Block', deviceCode, cfg)

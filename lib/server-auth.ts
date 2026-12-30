@@ -402,19 +402,20 @@ export async function getServerSession(req: NextRequest): Promise<{ session: Ser
     // Cross-instance revocation & password-change check in Supabase/Postgres (when not in test mode)
     if (process.env.NODE_ENV !== 'test') {
       try {
-        if (!mem) {
-          const supabaseAdmin = getSupabaseAdmin()
-          if (supabaseAdmin) {
-            const { data: dbSess } = await supabaseAdmin
-              .from('auth_sessions')
-              .select('revoked_at')
-              .eq('token_hash', tokenHash)
-              .maybeSingle()
-            if (dbSess?.revoked_at) {
-              revokeSessionInMemory(tokenHash)
-              revokeSessionInMemory(payload.sessionId)
-              return { session: null, error: 'Session has been revoked' }
-            }
+        const supabaseAdmin = getSupabaseAdmin()
+        if (supabaseAdmin) {
+          const timeoutP = new Promise<null>((resolve) => setTimeout(() => resolve(null), 800))
+          const sessP = supabaseAdmin
+            .from('auth_sessions')
+            .select('revoked_at')
+            .eq('token_hash', tokenHash)
+            .maybeSingle()
+            .then((r: any) => r?.data || null, () => null)
+          const dbSess = await Promise.race([sessP, timeoutP])
+          if (dbSess?.revoked_at) {
+            revokeSessionInMemory(tokenHash)
+            revokeSessionInMemory(payload.sessionId)
+            return { session: null, error: 'Session has been revoked' }
           }
         }
         if (process.env.DATABASE_URL) {

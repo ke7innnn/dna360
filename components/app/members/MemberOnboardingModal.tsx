@@ -90,7 +90,7 @@ export default function MemberOnboardingModal({
   const executeCompleteOnboarding = (
     paymentRef?: string,
     chosenMode?: string,
-    existingInvoice?: { id: string; invoiceNumber: string }
+    existingInvoice?: { id: string; invoiceNumber: string; memberId?: string }
   ) => {
     const todayStr = new Date().toISOString().slice(0, 10)
     const endDateObj = new Date()
@@ -99,6 +99,7 @@ export default function MemberOnboardingModal({
     const invoiceNumber = existingInvoice?.invoiceNumber || getNextInvoiceNumber()
 
     const member = createMember({
+      id: existingInvoice?.memberId || undefined,
       first_name: firstName.trim(),
       last_name: lastName.trim(),
       name: `${firstName.trim()} ${lastName.trim()}`,
@@ -252,8 +253,9 @@ export default function MemberOnboardingModal({
         taxRate: 0.05,
       })
 
+      const stableMemberId = `mem_${Date.now()}`
       const pendingInv = issueInvoice({
-        memberId: `mem_onb_${Date.now()}`,
+        memberId: stableMemberId,
         memberName: `${firstName.trim()} ${lastName.trim()}`,
         memberPhone: phone.trim(),
         memberEmail: email.trim() || undefined,
@@ -271,6 +273,7 @@ export default function MemberOnboardingModal({
         body: JSON.stringify({
           invoiceId: pendingInv.id,
           invoiceData: pendingInv,
+          planId: selectedPlan.id,
           receipt: `rcpt_onb_${Date.now()}`,
         }),
       })
@@ -282,6 +285,7 @@ export default function MemberOnboardingModal({
 
       await openRazorpayCheckout({
         orderId: data.orderId,
+        keyId: data.keyId,
         amountMinor: netInclusiveMinor,
         name: 'DNA 360 Gym & Wellness',
         description: `New Membership Onboarding: ${selectedPlan.name}`,
@@ -312,6 +316,7 @@ export default function MemberOnboardingModal({
           executeCompleteOnboarding(paymentData.razorpay_payment_id, 'UPI', {
             id: pendingInv.id,
             invoiceNumber: pendingInv.invoiceNumber,
+            memberId: stableMemberId,
           })
           toast.success('Razorpay Payment Verified', {
             description: `Payment ID: ${paymentData.razorpay_payment_id}`,

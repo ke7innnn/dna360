@@ -164,7 +164,10 @@ export const SEEDED_ROLE_DEFINITIONS: RoleDefinition[] = [
 export function normaliseIndianPhone(raw: string): string {
   const digits = raw.replace(/\D/g, '')
   if (digits.length === 10) return `+91${digits}`
+  if (digits.length === 11 && digits.startsWith('0')) return `+91${digits.slice(1)}`
   if (digits.length === 12 && digits.startsWith('91')) return `+${digits}`
+  if (digits.length === 13 && digits.startsWith('910')) return `+91${digits.slice(3)}`
+  if (digits.length === 14 && digits.startsWith('0091')) return `+91${digits.slice(4)}`
   return raw
 }
 

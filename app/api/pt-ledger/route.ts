@@ -87,9 +87,21 @@ export async function GET(req: NextRequest) {
           { productName: { contains: 'Personal', mode: 'insensitive' as const } },
         ],
       }
+      const todayPtStr = toLocalDateStr()
       const ptMembership =
         (await prisma.membership.findFirst({
-          where: { ...ptWhere, status: 'active' },
+          where: {
+            ...ptWhere,
+            status: 'active',
+            OR: [
+              ...(ptWhere.OR || []),
+            ],
+            AND: [
+              {
+                OR: [{ expiryDate: null }, { expiryDate: { gte: todayPtStr } }],
+              },
+            ],
+          },
           orderBy: { expiryDate: 'desc' },
         })) ||
         (await prisma.membership.findFirst({
@@ -212,10 +224,13 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const ptMembership = member.memberships[0]
+    const todayPtDeductStr = toLocalDateStr()
+    const ptMembership = member.memberships.find(
+      (ms) => !ms.expiryDate || ms.expiryDate >= todayPtDeductStr
+    )
     if (!ptMembership || (ptMembership.sessionsRemaining ?? 0) <= 0) {
       return NextResponse.json(
-        { error: 'No active Personal Training sessions remaining on member account.' },
+        { error: 'No active unexpired Personal Training sessions remaining on member account.' },
         { status: 400 }
       )
     }

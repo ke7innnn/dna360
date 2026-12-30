@@ -281,7 +281,7 @@ export async function POST(req: NextRequest) {
     if (action === 'UPSERT_AGREEMENT') {
       const { agreement } = body
       if (!agreement?.id) return NextResponse.json({ error: 'Missing agreement.id' }, { status: 400 })
-      if (!isValidNamespaceId(agreement.id, ['agr_'])) {
+      if (!isValidNamespaceId(agreement.id, ['agr_', 'agree_'])) {
         return NextResponse.json({ error: 'Invalid agreement id namespace.' }, { status: 400 })
       }
       const isMemberCaller =

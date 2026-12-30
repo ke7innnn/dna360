@@ -5,7 +5,7 @@ import { Calendar, User, Users, CheckCircle, AlertTriangle, Clock } from 'lucide
 import { Modal } from '@/components/app/ui/modal'
 import { Button } from '@/components/app/ui/button'
 import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from '@/components/app/ui/select'
-import { bookClassSession } from '@/lib/classes'
+import { useAuth } from '@/context/AuthContext'
 import { getStoredMembers } from '@/lib/members'
 import type { ClassSession } from '@/types/class'
 import { toast } from '@/components/app/ui/toast'
@@ -26,11 +26,27 @@ export default function BookClassModal({
   onBookingCreated?: () => void
   onBooked?: () => void
 }) {
-  const members = getStoredMembers().filter((m) => !m.blacklisted)
+  const { user } = useAuth()
+  const [membersTick, setMembersTick] = useState(0)
+  useEffect(() => {
+    const onMembersUpdated = () => setMembersTick((t) => t + 1)
+    window.addEventListener('dna360_members_updated', onMembersUpdated)
+    return () => window.removeEventListener('dna360_members_updated', onMembersUpdated)
+  }, [])
+  const members = React.useMemo(
+    () => getStoredMembers().filter((m) => !m.blacklisted),
+    [membersTick, open]
+  )
   const [selectedSessionId, setSelectedSessionId] = useState<string>(session?.id || sessions[0]?.id || '')
   const [selectedMemberId, setSelectedMemberId] = useState<string>(members[0]?.id || '')
   const [useAdjustmentCredit, setUseAdjustmentCredit] = useState(false)
   const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    if (members.length > 0 && !members.some((m) => m.id === selectedMemberId)) {
+      setSelectedMemberId(members[0].id)
+    }
+  }, [members, selectedMemberId])
 
   useEffect(() => {
     if (session?.id) {
@@ -47,34 +63,46 @@ export default function BookClassModal({
 
   const isPilates = selectedSession?.category === 'reformer_pilates' || selectedSession?.category === 'reformer_pilates_pt'
 
-  const handleBook = (e: React.FormEvent) => {
+  const handleBook = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!selectedSession || !selectedMemberId) return
 
     setLoading(true)
-    const res = bookClassSession({
-      sessionId: selectedSession.id,
-      memberId: selectedMemberId,
-      useAdjustmentCredit,
-    })
-
-    setLoading(false)
-
-    if (res.success) {
-      if (res.isWaitlisted) {
-        toast.info(`Added to Waitlist (#${res.booking?.waitlistPosition})`, {
-          description: `${selectedMember?.name} will be auto-promoted if a spot opens.`,
-        })
+    try {
+      const apiRes = await fetch('/api/classes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'BOOK',
+          sessionId: selectedSession.id,
+          memberId: selectedMemberId,
+          memberName: selectedMember?.name,
+          memberCode: selectedMember?.member_code,
+          useAdjustmentCredit,
+        }),
+      })
+      const res = await apiRes.json().catch(() => ({}))
+      if (apiRes.ok && res.success) {
+        const isWaitlisted = Boolean(res.isWaitlisted || res.booking?.status === 'waitlisted')
+        if (isWaitlisted) {
+          toast.info(`Added to Waitlist (#${res.booking?.waitlistPosition || 1})`, {
+            description: `${selectedMember?.name} will be auto-promoted if a spot opens.`,
+          })
+        } else {
+          toast.success(`Booking Confirmed for ${selectedMember?.name}`, {
+            description: `${selectedSession.title} (${selectedSession.date} at ${selectedSession.startTime})`,
+          })
+        }
+        if (onBookingCreated) onBookingCreated()
+        if (onBooked) onBooked()
+        onOpenChange(false)
       } else {
-        toast.success(`Booking Confirmed for ${selectedMember?.name}`, {
-          description: `${selectedSession.title} (${selectedSession.date} at ${selectedSession.startTime})`,
-        })
+        toast.error(res.error || 'Failed to book class')
       }
-      if (onBookingCreated) onBookingCreated()
-      if (onBooked) onBooked()
-      onOpenChange(false)
-    } else {
-      toast.error(res.error || 'Failed to book class')
+    } catch {
+      toast.error('Network error while booking class.')
+    } finally {
+      setLoading(false)
     }
   }
 

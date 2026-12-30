@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getServerSession, maskPhoneNumber } from '@/lib/server-auth'
+import { getServerSession, maskPhoneNumber, revokeAllSessionsForUser } from '@/lib/server-auth'
 import { getStoredMembers } from '@/lib/members'
 import { toLocalDateStr } from '@/lib/dates'
+import {
+  computeLiveMemberStatusFromDates,
+  isMembershipCurrentlyValid,
+  deriveHappyHoursWindow,
+} from '@/lib/live-status'
 
 export async function GET(req: NextRequest) {
   try {
@@ -137,9 +142,6 @@ export async function GET(req: NextRequest) {
       if (!canViewAll && canViewOwn) {
         where.assignedTrainerId = user.id
       }
-      if (statusFilter !== 'all') {
-        where.status = statusFilter
-      }
       if (search) {
         where.OR = [
           { name: { contains: search, mode: 'insensitive' } },
@@ -149,10 +151,11 @@ export async function GET(req: NextRequest) {
         ]
       }
 
-      const totalCount = await prisma.member.count({ where })
-      if (totalCount > 0 || process.env.NODE_ENV !== 'test') {
-        const dbRecords =
-          totalCount > 0
+      const rawCount = await prisma.member.count({ where })
+      if (rawCount > 0 || process.env.NODE_ENV !== 'test') {
+        const fetchAllForLiveFilter = statusFilter !== 'all' && rawCount <= 2500
+        const dbRecordsRaw =
+          rawCount > 0
             ? await prisma.member.findMany({
                 where,
                 include: {
@@ -161,8 +164,8 @@ export async function GET(req: NextRequest) {
                     take: 5,
                   },
                 },
-                skip: (page - 1) * pageSize,
-                take: pageSize,
+                skip: fetchAllForLiveFilter ? 0 : (page - 1) * pageSize,
+                take: fetchAllForLiveFilter ? 2500 : pageSize,
                 orderBy: { name: 'asc' },
               })
             : []
@@ -180,48 +183,59 @@ export async function GET(req: NextRequest) {
           sessions_remaining: ms.sessionsRemaining,
           sessions_total: ms.sessionsTotal,
           sessions_consumed: ms.sessionsConsumed ?? 0,
+          access_window: deriveHappyHoursWindow(ms.productName, ms.category),
         })
 
-        const sanitizedRecords = dbRecords.map(m => ({
-          id: m.id,
-          member_code: m.memberCode,
-          memberCode: m.memberCode,
-          name: m.name,
-          first_name: m.firstName,
-          last_name: m.lastName,
-          phone: unmaskPii ? m.phone : maskPhoneNumber(m.phone),
-          isPhoneMasked: !unmaskPii,
-          email: m.email,
-          gender: m.gender,
-          dob: m.dob,
-          status: m.blacklisted ? 'blacklisted' : m.status,
-          blacklisted: Boolean(m.blacklisted),
-          blacklist_reason: m.blacklistReason,
-          blacklistReason: m.blacklistReason,
-          joined_date: m.joinedDate,
-          attendance_streak: m.attendanceStreak || 0,
-          attendanceStreak: m.attendanceStreak || 0,
-          total_check_ins: m.totalCheckIns || 0,
-          totalCheckIns: m.totalCheckIns || 0,
-          last_visit_at: m.lastVisitAt?.toISOString() || null,
-          lastVisitAt: m.lastVisitAt?.toISOString() || null,
-          adjustment_credits_remaining: m.adjustmentCreditsRemaining ?? 0,
-          adjustmentCreditsRemaining: m.adjustmentCreditsRemaining ?? 0,
-          lifetime_value: Number(m.lifetimeValue || 0),
-          lifetimeValue: Number(m.lifetimeValue || 0),
-          special_inclusions: m.specialInclusions,
-          specialInclusions: m.specialInclusions,
-          active_memberships: m.memberships.filter((ms) => ms.status === 'active').map(mapMs),
-          past_memberships: m.memberships.filter((ms) => ms.status !== 'active').map(mapMs),
-          assigned_trainer_id: m.assignedTrainerId,
-          assignedTrainerId: m.assignedTrainerId,
-          assigned_trainer_name: m.assignedTrainerName,
-          assignedTrainerName: m.assignedTrainerName,
-        }))
+        let mappedRecords = dbRecordsRaw.map(m => {
+          const liveStatus = computeLiveMemberStatusFromDates(m)
+          return {
+            id: m.id,
+            member_code: m.memberCode,
+            memberCode: m.memberCode,
+            name: m.name,
+            first_name: m.firstName,
+            last_name: m.lastName,
+            phone: unmaskPii ? m.phone : maskPhoneNumber(m.phone),
+            isPhoneMasked: !unmaskPii,
+            email: m.email,
+            gender: m.gender,
+            dob: m.dob,
+            status: liveStatus,
+            blacklisted: Boolean(m.blacklisted),
+            blacklist_reason: m.blacklistReason,
+            blacklistReason: m.blacklistReason,
+            joined_date: m.joinedDate,
+            attendance_streak: m.attendanceStreak || 0,
+            attendanceStreak: m.attendanceStreak || 0,
+            total_check_ins: m.totalCheckIns || 0,
+            totalCheckIns: m.totalCheckIns || 0,
+            last_visit_at: m.lastVisitAt?.toISOString() || null,
+            lastVisitAt: m.lastVisitAt?.toISOString() || null,
+            adjustment_credits_remaining: m.adjustmentCreditsRemaining ?? 0,
+            adjustmentCreditsRemaining: m.adjustmentCreditsRemaining ?? 0,
+            lifetime_value: Number(m.lifetimeValue || 0),
+            lifetimeValue: Number(m.lifetimeValue || 0),
+            special_inclusions: m.specialInclusions,
+            specialInclusions: m.specialInclusions,
+            active_memberships: m.memberships.filter((ms) => isMembershipCurrentlyValid(ms, true)).map(mapMs),
+            past_memberships: m.memberships.filter((ms) => !isMembershipCurrentlyValid(ms, true)).map(mapMs),
+            assigned_trainer_id: m.assignedTrainerId,
+            assignedTrainerId: m.assignedTrainerId,
+            assigned_trainer_name: m.assignedTrainerName,
+            assignedTrainerName: m.assignedTrainerName,
+          }
+        })
+
+        let totalCount = rawCount
+        if (fetchAllForLiveFilter) {
+          mappedRecords = mappedRecords.filter((m) => m.status === statusFilter)
+          totalCount = mappedRecords.length
+          mappedRecords = mappedRecords.slice((page - 1) * pageSize, page * pageSize)
+        }
 
         return NextResponse.json({
           source: 'database',
-          members: sanitizedRecords,
+          members: mappedRecords,
           pagination: {
             page,
             pageSize,
@@ -358,17 +372,28 @@ export async function POST(req: NextRequest) {
 
     // Invoice sync from lib/billing.ts
     if (body.action === 'SYNC_INVOICE' && body.invoice) {
-      if (!isOwner && !userCaps.includes('billing.create')) {
+      const inv = body.invoice
+      const isPosInvoice =
+        Boolean(body.isPosRetail) ||
+        String(inv.invoiceNumber || '').startsWith('POS') ||
+        String(inv.notes || '').includes('POS')
+      const allowFrontDeskPos =
+        String(session.user.role?.slug || '').toLowerCase() === 'front_desk' && isPosInvoice
+      if (!isOwner && !userCaps.includes('billing.create') && !allowFrontDeskPos) {
         return NextResponse.json(
           { error: 'Forbidden: Billing create permission required to record invoices.', code: 'FORBIDDEN' },
           { status: 403 }
         )
       }
-      const inv = body.invoice
-      const targetMemberId = inv.memberId || `mem_walkin_${inv.id}`
+      const isMasked = (p?: string | null) => !p || /[*X•]/.test(p)
+      const isGuestSale = String(inv.memberId || '').startsWith('guest_')
+      const targetMemberId = isGuestSale
+        ? 'guest_walkin_powai'
+        : inv.memberId || 'guest_walkin_powai'
       let memberExists = await prisma.member.findUnique({ where: { id: targetMemberId } })
       if (!memberExists) {
-        const nameParts = String(inv.memberName || 'Walk-in Member').trim().split(/\s+/)
+        const isWalkinFallback = targetMemberId === 'guest_walkin_powai'
+        const nameParts = String(isWalkinFallback ? 'Walk-In Guest' : inv.memberName || 'Walk-in Member').trim().split(/\s+/)
         const firstName = nameParts[0] || 'Member'
         const lastName = nameParts.slice(1).join(' ') || 'DNA360'
         memberExists = await prisma.member.upsert({
@@ -376,14 +401,14 @@ export async function POST(req: NextRequest) {
           update: {},
           create: {
             id: targetMemberId,
-            memberCode: `DNA-2026-${Date.now().toString().slice(-4)}`,
+            memberCode: isWalkinFallback ? 'DNA-WALKIN-001' : `DNA-2026-${Date.now().toString().slice(-4)}`,
             firstName,
             lastName,
-            name: inv.memberName || 'Walk-in Member',
-            phone: inv.memberPhone || '+919324462384',
-            email: inv.memberEmail || null,
+            name: isWalkinFallback ? 'Walk-In Guest' : inv.memberName || 'Walk-in Member',
+            phone: isMasked(inv.memberPhone) ? '+919324462384' : inv.memberPhone,
+            email: isWalkinFallback ? null : inv.memberEmail || null,
             joinedDate: inv.issueDate || toLocalDateStr(),
-            status: 'active',
+            status: isWalkinFallback ? 'inactive' : 'active',
           },
         }).catch(() => null)
       }
@@ -396,19 +421,21 @@ export async function POST(req: NextRequest) {
         if (collision && collision.id !== inv.id) {
           effectiveInvoiceNumber = `${effectiveInvoiceNumber}-${Date.now().toString().slice(-4)}`
         }
+        const safePhone = isMasked(inv.memberPhone) ? memberExists.phone : inv.memberPhone
         await prisma.invoice.upsert({
           where: { id: inv.id },
           update: {
             status: inv.status || 'paid',
             paidAmountMinor: BigInt(inv.paidAmountMinor || 0),
             dueAmountMinor: BigInt(inv.dueAmountMinor || 0),
+            ...(inv.voidReason ? { notes: inv.notes || `Voided: ${inv.voidReason}` } : {}),
           },
           create: {
             id: inv.id,
             invoiceNumber: effectiveInvoiceNumber,
             memberId: memberExists.id,
             memberName: inv.memberName || memberExists.name,
-            memberPhone: inv.memberPhone || memberExists.phone,
+            memberPhone: safePhone,
             memberEmail: inv.memberEmail || memberExists.email,
             status: inv.status || 'paid',
             subtotalMinor: BigInt(inv.subtotalMinor || 0),
@@ -427,6 +454,14 @@ export async function POST(req: NextRequest) {
 
         if (Array.isArray(inv.payments)) {
           for (const p of inv.payments) {
+            // Dedupe payments by transactionRef so verify-payment + SYNC_INVOICE never double-record
+            if (p.transactionRef) {
+              const dupPay = await prisma.payment.findFirst({
+                where: { invoiceId: inv.id, transactionRef: p.transactionRef },
+                select: { id: true },
+              }).catch(() => null)
+              if (dupPay) continue
+            }
             await prisma.payment.upsert({
               where: { id: p.id },
               update: {},
@@ -486,6 +521,17 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Prevent memberCode @unique P2002 collision on concurrent onboarding / deletions
+    let createMemberCode = m.member_code || m.memberCode || `DNA-POW-${Date.now().toString().slice(-4)}`
+    if (!existingById) {
+      const codeTaken = await prisma.member
+        .findUnique({ where: { memberCode: createMemberCode }, select: { id: true } })
+        .catch(() => null)
+      if (codeTaken && codeTaken.id !== m.id) {
+        createMemberCode = `DNA-POW-${Date.now().toString().slice(-5)}${Math.floor(Math.random() * 9)}`
+      }
+    }
+
     const upserted = await prisma.member.upsert({
       where: { id: m.id },
       update: {
@@ -511,7 +557,7 @@ export async function POST(req: NextRequest) {
       },
       create: {
         id: m.id,
-        memberCode: m.member_code || m.memberCode || `DNA-2026-${Date.now().toString().slice(-4)}`,
+        memberCode: createMemberCode,
         firstName: m.first_name || m.firstName || 'Member',
         lastName: m.last_name || m.lastName || '',
         name: m.name || `${m.first_name || ''} ${m.last_name || ''}`.trim(),
@@ -536,6 +582,11 @@ export async function POST(req: NextRequest) {
         assignedTrainerName: m.assigned_trainer_name || null,
       },
     })
+
+    // Immediately revoke all active sessions when a member is blacklisted
+    if (m.blacklisted === true || m.status === 'blacklisted') {
+      revokeAllSessionsForUser(upserted.id)
+    }
 
     // Keep physical eSSL door access synchronized with blacklist / freeze / active status
     if (process.env.NODE_ENV !== 'test') {
@@ -592,6 +643,19 @@ export async function POST(req: NextRequest) {
             sessionsRemaining: ms.sessions_remaining ?? null,
           },
         })
+      }
+    }
+
+    // Expire superseded past_memberships if provided (e.g., on renewal)
+    if (Array.isArray(m.past_memberships) && m.past_memberships.length > 0) {
+      const pastIds = m.past_memberships.map((ms: any) => ms?.id).filter(Boolean)
+      if (pastIds.length > 0) {
+        await prisma.membership
+          .updateMany({
+            where: { id: { in: pastIds }, memberId: upserted.id, status: 'active' },
+            data: { status: 'expired' },
+          })
+          .catch(() => null)
       }
     }
 

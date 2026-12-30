@@ -21,6 +21,7 @@ import {
 import { useAuth } from '@/context/AuthContext'
 import { getInitials } from '@/lib/utils'
 import { toast } from '@/components/app/ui/toast'
+import { isSyntheticMemberEmail } from '@/lib/live-status'
 
 interface MemberProfileModalProps {
   isOpen: boolean
@@ -39,7 +40,7 @@ export default function MemberProfileModal({
   const { user, logout } = useAuth()
 
   const userName = user?.name || 'Member'
-  const userEmail = user?.email || ''
+  const userEmail = isSyntheticMemberEmail(user?.email) ? '' : user?.email || ''
   const initials = getInitials(userName) || 'M'
 
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)

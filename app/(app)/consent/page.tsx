@@ -47,8 +47,28 @@ export default function ConsentPage() {
   const [newAgreementModalOpen, setNewAgreementModalOpen] = useState(false)
   const [selectedDocType, setSelectedDocType] = useState<ConsentDocumentType>('membership_tc')
   const [selectedMemberId, setSelectedMemberId] = useState('')
+  const [memberSearch, setMemberSearch] = useState('')
+  const [membersTick, setMembersTick] = useState(0)
 
-  const members = getStoredMembers()
+  useEffect(() => {
+    const onMembersUpdated = () => setMembersTick((t) => t + 1)
+    window.addEventListener('dna360_members_updated', onMembersUpdated)
+    return () => window.removeEventListener('dna360_members_updated', onMembersUpdated)
+  }, [])
+
+  const members = React.useMemo(() => getStoredMembers(), [membersTick, newAgreementModalOpen])
+  const filteredConsentMembers = React.useMemo(() => {
+    const q = memberSearch.trim().toLowerCase()
+    if (!q) return members.slice(0, 50)
+    return members
+      .filter(
+        (m) =>
+          m.name.toLowerCase().includes(q) ||
+          (m.member_code || '').toLowerCase().includes(q) ||
+          (m.phone || '').includes(q)
+      )
+      .slice(0, 50)
+  }, [members, memberSearch])
 
   const refreshData = () => {
     setTemplates(getTemplates())
@@ -104,11 +124,16 @@ export default function ConsentPage() {
     }
 
     try {
+      const realPkg = member.active_memberships?.[0] || member.past_memberships?.[0]
       await createAgreement(
         template,
         member.id,
-        'mem_pkg_default',
-        { member_name: member.name, phone: member.phone }
+        realPkg?.id || 'mem_pkg_default',
+        {
+          member_name: member.name,
+          phone: member.phone,
+          validity_days: realPkg?.expiry_date ? String(realPkg.expiry_date) : '365',
+        }
       )
       toast.success(`Generated ${template.title} for ${member.name}`)
       setNewAgreementModalOpen(false)
@@ -323,12 +348,19 @@ export default function ConsentPage() {
             <label className="font-data text-[10.5px] uppercase tracking-[0.16em] font-medium text-[var(--muted)]">
               Member Recipient
             </label>
+            <input
+              type="text"
+              value={memberSearch}
+              onChange={(e) => setMemberSearch(e.target.value)}
+              placeholder="Search member name or code..."
+              className="w-full h-[36px] px-3.5 font-ui text-[13px] rounded-[var(--r-sm)] bg-[var(--bg-elev)] border border-[var(--line)] text-[var(--ink)] outline-none"
+            />
             <select
               value={selectedMemberId}
               onChange={(e) => setSelectedMemberId(e.target.value)}
               className="w-full h-[38px] px-3.5 font-ui text-[13.5px] rounded-[var(--r-sm)] bg-[var(--bg-elev)] border border-[var(--line)] text-[var(--ink)] outline-none"
             >
-              {members.slice(0, 30).map((m) => (
+              {filteredConsentMembers.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name} ({m.member_code})
                 </option>

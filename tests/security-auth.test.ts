@@ -52,6 +52,15 @@ import {
   formatAdmsPin,
 } from '../lib/essl-adms-store'
 import { generate659Members, syncMembersFromRemote } from '../lib/members'
+import {
+  computeLiveMemberStatusFromDates,
+  deriveHappyHoursWindow,
+  isSyntheticMemberEmail,
+} from '../lib/live-status'
+import { evaluateCheckIn } from '../lib/checkin'
+import { normaliseIndianPhone } from '../lib/auth-client'
+import { validateAndConsumeQrToken } from '../lib/qr-security'
+import { localDateOffset } from '../lib/dates'
 import { generateAndStoreOtp, _clearOtpStoreForTests } from '../lib/auth-otp'
 import fs from 'fs'
 import path from 'path'
@@ -1146,6 +1155,108 @@ async function runTests() {
   assert(
     seeded659.length === 659,
     `generate659Members() remains untouched with 659 rows (got ${seeded659.length})`
+  )
+
+  // 18. A-to-Z Day-1 + Future Date Drift Hardening Regressions
+  const stActive = computeLiveMemberStatusFromDates({
+    status: 'active',
+    memberships: [{ status: 'active', category: 'gym_membership', expiryDate: localDateOffset(90) }],
+  })
+  const stExpiring = computeLiveMemberStatusFromDates({
+    status: 'active',
+    memberships: [{ status: 'active', category: 'gym_membership', expiryDate: localDateOffset(10) }],
+  })
+  const stGrace = computeLiveMemberStatusFromDates({
+    status: 'active',
+    memberships: [{ status: 'active', category: 'gym_membership', expiryDate: localDateOffset(-3) }],
+  })
+  const stInactive = computeLiveMemberStatusFromDates({
+    status: 'active',
+    memberships: [{ status: 'active', category: 'gym_membership', expiryDate: localDateOffset(-20) }],
+  })
+  const stFrozen = computeLiveMemberStatusFromDates({
+    status: 'frozen',
+    memberships: [{ status: 'active', category: 'gym_membership', expiryDate: localDateOffset(60) }],
+  })
+  const stBlack = computeLiveMemberStatusFromDates({
+    status: 'active',
+    blacklisted: true,
+    memberships: [{ status: 'active', category: 'gym_membership', expiryDate: localDateOffset(60) }],
+  })
+  assert(
+    stActive === 'active' &&
+      stExpiring === 'expiring_soon' &&
+      stGrace === 'grace_period' &&
+      stInactive === 'inactive' &&
+      stFrozen === 'frozen' &&
+      stBlack === 'blacklisted',
+    'computeLiveMemberStatusFromDates computes all 6 live statuses accurately from IST expiry dates'
+  )
+
+  assert(
+    deriveHappyHoursWindow('Annual Happy Hours Gym Membership', 'gym_membership')?.start === '12:00' &&
+      deriveHappyHoursWindow('Happy Hours Pilates', 'reformer_pilates')?.start === '14:00' &&
+      deriveHappyHoursWindow('Annual Gym Package 1', 'gym_membership') === null,
+    'deriveHappyHoursWindow returns separate Gym (12:00) and Pilates (14:00) windows'
+  )
+
+  assert(
+    isSyntheticMemberEmail('prod_mem_0001@dna360.in') === true &&
+      isSyntheticMemberEmail('kevin@dna360.in') === false,
+    'isSyntheticMemberEmail identifies fabricated member emails cleanly'
+  )
+
+  const frozenCheck = evaluateCheckIn({
+    ...seeded659[0],
+    status: 'frozen' as any,
+    blacklisted: false,
+  })
+  assert(
+    frozenCheck.decision === 'DENIED_EXPIRED',
+    'evaluateCheckIn denies frozen members from unlocking gates'
+  )
+
+  assert(
+    normaliseIndianPhone('09819661187') === '+919819661187' &&
+      normaliseIndianPhone('+91 09819661187') === '+919819661187' &&
+      normaliseIndianPhone('00919819661187') === '+919819661187',
+    'normaliseIndianPhone handles 0-prefixed, +91 0-prefixed, and 0091-prefixed Indian mobiles'
+  )
+
+  const futureQr = validateAndConsumeQrToken(`DNA360:DNA-POW-0001:${Date.now() + 600_000}`)
+  assert(
+    futureQr.valid === false && futureQr.error === 'EXPIRED_TOKEN',
+    'validateAndConsumeQrToken rejects forged future-dated QR timestamps'
+  )
+
+  const agreeRes = await settingsPostApi(
+    new NextRequest('http://localhost:3000/api/settings', {
+      method: 'POST',
+      headers: {
+        cookie: `${SESSION_COOKIE_NAME}=${ownerToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        action: 'UPSERT_AGREEMENT',
+        agreement: { id: 'agree_test_001', member_id: 'prod_mem_0001', status: 'pending' },
+      }),
+    })
+  )
+  assert(
+    agreeRes.status !== 400,
+    `POST /api/settings UPSERT_AGREEMENT accepts agree_* namespace (got HTTP ${agreeRes.status})`
+  )
+
+  const pwdMustChangeUser = { ...SEEDED_USERS[0], must_change_password: true }
+  const pwdMustChangeToken = await createServerSession(pwdMustChangeUser)
+  const mwSessRes = await middleware(
+    new NextRequest('http://localhost:3000/api/auth/session', {
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${pwdMustChangeToken}` },
+    })
+  )
+  assert(
+    mwSessRes.status === 200,
+    `middleware allows /api/auth/session during mandatory password change (got HTTP ${mwSessRes.status})`
   )
 
   console.log('\n============================================================')

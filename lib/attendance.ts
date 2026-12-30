@@ -307,11 +307,16 @@ export function triggerManualOverride(
   const member = members.find(m => m.id === memberId)
   if (!member) return null
 
-  updateMember(member.id, {
-    attendance_streak: member.attendance_streak + 1,
-    total_check_ins: member.total_check_ins + 1,
-    last_visit_at: new Date().toISOString(),
-  })
+  if (typeof window !== 'undefined') {
+    fetch('/api/member/profile', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        memberId: member.id,
+        action: 'GATE_CHECKIN',
+      }),
+    }).catch(() => {})
+  }
 
   if (typeof window !== 'undefined') {
     fetch('/api/essl', {

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import crypto from 'crypto'
-import { getOrderMappingAsync, markOrderVerified, saveOrderMapping } from '@/lib/razorpay-orders'
+import { getOrderMappingAsync, markOrderVerified, releaseOrderClaim, saveOrderMapping } from '@/lib/razorpay-orders'
 import { recordPaymentInDb, applyPlanPurchaseInDb } from '@/lib/db/member-repo'
 import { getStoredInvoices, saveInvoices } from '@/lib/billing'
 import { logAuditEvent } from '@/lib/audit'
@@ -76,6 +76,22 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ received: true, skipped: 'order_mapping_not_found' })
     }
 
+    if (
+      orderRecord.expectedAmountMinor > 0 &&
+      amountMinor > 0 &&
+      amountMinor !== orderRecord.expectedAmountMinor
+    ) {
+      logAuditEvent({
+        actor: { id: 'razorpay_webhook', name: 'Razorpay Webhook', role: 'System' },
+        action: 'UPDATE',
+        entity: 'PaymentTamperingAlert',
+        entityId: orderId,
+        branchId: 'pow',
+        description: `Webhook amount mismatch for order ${orderId}: expected ${orderRecord.expectedAmountMinor}, received ${amountMinor}`,
+      })
+      return NextResponse.json({ error: 'Webhook amount mismatch' }, { status: 400 })
+    }
+
     const claimed = await markOrderVerified(orderId, paymentId)
     if (!claimed) {
       return NextResponse.json({ received: true, alreadyVerified: true, orderId })
@@ -100,22 +116,27 @@ export async function POST(req: NextRequest) {
       saveInvoices(invoices)
     }
 
-    await recordPaymentInDb({
-      invoiceId: orderRecord.invoiceId,
-      memberId: orderRecord.memberId,
-      amountMinor: orderRecord.expectedAmountMinor,
-      transactionRef: paymentId,
-      mode: 'Razorpay Webhook',
-    })
-
-    if (orderRecord.planId) {
-      await applyPlanPurchaseInDb({
-        memberId: orderRecord.memberId,
-        planId: orderRecord.planId,
-        amountMinor: orderRecord.expectedAmountMinor,
-        paymentRef: paymentId,
+    try {
+      await recordPaymentInDb({
         invoiceId: orderRecord.invoiceId,
+        memberId: orderRecord.memberId,
+        amountMinor: orderRecord.expectedAmountMinor,
+        transactionRef: paymentId,
+        mode: 'Razorpay Webhook',
       })
+
+      if (orderRecord.planId) {
+        await applyPlanPurchaseInDb({
+          memberId: orderRecord.memberId,
+          planId: orderRecord.planId,
+          amountMinor: orderRecord.expectedAmountMinor,
+          paymentRef: paymentId,
+          invoiceId: orderRecord.invoiceId,
+        })
+      }
+    } catch (dbErr) {
+      await releaseOrderClaim(orderId)
+      throw dbErr
     }
 
     logAuditEvent({

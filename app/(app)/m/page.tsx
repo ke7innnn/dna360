@@ -432,7 +432,15 @@ export default function MemberAppHomePage() {
                 <span className="text-xs font-bold text-white tracking-tight truncate group-hover:text-[#C084FC] transition-colors">
                   {planName}
                 </span>
-                {isExpiredOrBlocked ? (
+                {memberStatus === 'frozen' ? (
+                  <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-500/40 text-[9px] font-bold text-sky-300 uppercase tracking-wider shrink-0">
+                    Frozen
+                  </span>
+                ) : memberStatus === 'blacklisted' || profile?.blacklisted ? (
+                  <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-[9px] font-bold text-rose-300 uppercase tracking-wider shrink-0">
+                    Restricted
+                  </span>
+                ) : isExpiredOrBlocked ? (
                   <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-[9px] font-bold text-rose-300 uppercase tracking-wider shrink-0">
                     Expired
                   </span>
@@ -447,14 +455,18 @@ export default function MemberAppHomePage() {
                 )}
               </div>
               <p className="text-[11px] text-[#A78BFA] mt-0.5 truncate">
-                {expiryDateStr
-                  ? `${isExpiredOrBlocked ? 'Expired' : 'Valid'}: ${activationDateStr ? `${activationDateStr} → ` : ''}${expiryDateStr}`
-                  : 'Tap to upgrade membership or purchase PT sessions'}
+                {memberStatus === 'frozen'
+                  ? 'Membership paused · Tap to view details'
+                  : memberStatus === 'blacklisted' || profile?.blacklisted
+                    ? 'Account restricted · Contact front desk'
+                    : expiryDateStr
+                      ? `${isExpiredOrBlocked ? 'Expired' : 'Valid'}: ${activationDateStr ? `${activationDateStr} → ` : ''}${expiryDateStr}`
+                      : 'Tap to upgrade membership or purchase PT sessions'}
               </p>
             </div>
           </div>
           <div className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/10 group-hover:bg-white/20 text-[11px] font-bold text-white shrink-0">
-            <span>{isExpiredOrBlocked ? 'Renew' : 'Upgrade'}</span>
+            <span>{memberStatus === 'frozen' ? 'Details' : memberStatus === 'blacklisted' || profile?.blacklisted ? 'Help' : isExpiredOrBlocked ? 'Renew' : 'Upgrade'}</span>
             <ChevronRight className="w-3.5 h-3.5" />
           </div>
         </button>

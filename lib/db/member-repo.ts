@@ -86,9 +86,17 @@ export async function applyPlanPurchaseInDb(params: {
       return null
     }
 
-    const existing = member.memberships.find(
-      m => m.productId.toLowerCase() === matchedPlan.id.toLowerCase() && m.status !== 'void'
-    )
+    // Match by exact productId OR (for gym_membership / reformer_pilates) by active same-category plan
+    // so all 678 CSV-imported prod_csv_* members extend cleanly when renewing with plan_* catalog items.
+    const existing =
+      member.memberships.find(
+        m => m.productId.toLowerCase() === matchedPlan.id.toLowerCase() && m.status !== 'void'
+      ) ||
+      ((derivedCategory === 'gym_membership' || derivedCategory === 'reformer_pilates')
+        ? member.memberships
+            .filter(m => m.category === derivedCategory && m.status === 'active')
+            .sort((a, b) => String(b.expiryDate || '').localeCompare(String(a.expiryDate || '')))[0]
+        : undefined)
 
     const baseStr = existing?.expiryDate && existing.expiryDate > todayStr ? existing.expiryDate : todayStr
     const baseDate = parseLocalDate(baseStr)
@@ -107,6 +115,8 @@ export async function applyPlanPurchaseInDb(params: {
         membership = await tx.membership.update({
           where: { id: existing.id },
           data: {
+            productId: matchedPlan.id,
+            productName: matchedPlan.name,
             status: 'active',
             expiryDate: newExpiry,
             amountPaid: existing.amountPaid + BigInt(amountMinor),

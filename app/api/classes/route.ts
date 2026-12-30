@@ -308,13 +308,10 @@ export async function POST(req: NextRequest) {
           )
         }
       } else {
-        const totalMsCount = await prisma.membership.count({ where: { memberId: member.id } })
-        if (totalMsCount > 0 || member.status !== 'active') {
-          return NextResponse.json(
-            { error: 'Your membership has expired or is inactive. Please renew to book classes.' },
-            { status: 403 }
-          )
-        }
+        return NextResponse.json(
+          { error: 'No active membership found. Please purchase or renew a membership to book classes.' },
+          { status: 403 }
+        )
       }
     }
 
@@ -341,23 +338,31 @@ export async function POST(req: NextRequest) {
 
     // Check if member holds Reformer Pilates entitlement before booking
     const canUseAdjustmentCredit = Boolean(useAdjustmentCredit && member.adjustmentCreditsRemaining > 0)
+    const pilatesGraceCutoff = localDateOffset(-7)
     const eligiblePilatesMs =
       session.category === 'reformer_pilates'
         ? dbMemberships.find(
             (m) =>
+              (!m.expiryDate || m.expiryDate >= pilatesGraceCutoff) &&
               (m.category === 'reformer_pilates' || /pilates/i.test(m.productName || '')) &&
               m.sessionsRemaining !== null &&
               m.sessionsRemaining > 0
           )
         : undefined
+    const hasAllActivitiesPlan = dbMemberships.some(
+      (m) =>
+        (!m.expiryDate || m.expiryDate >= pilatesGraceCutoff) &&
+        /all\s*activities/i.test(m.productName || '')
+    )
     if (
       session.category === 'reformer_pilates' &&
       !isAdminOverride &&
       !canUseAdjustmentCredit &&
-      !eligiblePilatesMs
+      !eligiblePilatesMs &&
+      !hasAllActivitiesPlan
     ) {
       return NextResponse.json(
-        { error: 'An active Reformer Pilates pack with remaining credits is required to book this class.' },
+        { error: 'An active unexpired Reformer Pilates pack with remaining credits is required to book this class.' },
         { status: 403 }
       )
     }
@@ -674,7 +679,19 @@ export async function DELETE(req: NextRequest) {
         })
 
         let promotedBooking: any = null
+        const promoGraceCutoff = localDateOffset(-7)
         for (const candidate of waitlistCandidates) {
+          const candMember = await tx.member.findUnique({
+            where: { id: candidate.memberId },
+            select: { blacklisted: true, status: true },
+          })
+          if (
+            !candMember ||
+            candMember.blacklisted ||
+            ['blacklisted', 'frozen', 'inactive'].includes(String(candMember.status || '').toLowerCase())
+          ) {
+            continue
+          }
           if (session.category === 'reformer_pilates') {
             const promotedPilatesMs = await tx.membership.findFirst({
               where: {
@@ -683,6 +700,9 @@ export async function DELETE(req: NextRequest) {
                 OR: [
                   { category: 'reformer_pilates' },
                   { productName: { contains: 'Pilates', mode: 'insensitive' } },
+                ],
+                AND: [
+                  { OR: [{ expiryDate: null }, { expiryDate: { gte: promoGraceCutoff } }] },
                 ],
                 sessionsRemaining: { gt: 0 },
               },

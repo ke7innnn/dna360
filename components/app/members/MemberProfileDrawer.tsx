@@ -134,13 +134,7 @@ export default function MemberProfileDrawer({
       ? `${blockReason}: ${customBlockReason.trim()}`
       : blockReason
 
-    blacklistMember({
-      memberId: member.id,
-      reason: finalReason,
-      blacklistedBy: 'Staff Duty Manager',
-    })
-
-    await fetch('/api/member/profile', {
+    const res = await fetch('/api/member/profile', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -151,6 +145,18 @@ export default function MemberProfileDrawer({
       }),
     }).catch(() => null)
 
+    if (!res?.ok) {
+      const err = await res?.json().catch(() => null)
+      toast.error(err?.error || 'Could not block member on server.')
+      return
+    }
+
+    blacklistMember({
+      memberId: member.id,
+      reason: finalReason,
+      blacklistedBy: 'Staff Duty Manager',
+    })
+    setRemoteProfile((prev: any) => (prev ? { ...prev, blacklisted: true, status: 'blacklisted', blacklistReason: finalReason } : prev))
     toast.error(`${member.name} is now Blocked — turnstile access revoked`)
     setBlockModalOpen(false)
     setCustomBlockReason('')
@@ -159,8 +165,7 @@ export default function MemberProfileDrawer({
 
   // Unblock member action
   const handleUnblock = async () => {
-    unblacklistMember(member.id)
-    await fetch('/api/member/profile', {
+    const res = await fetch('/api/member/profile', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -170,6 +175,13 @@ export default function MemberProfileDrawer({
         status: 'active',
       }),
     }).catch(() => null)
+    if (!res?.ok) {
+      const err = await res?.json().catch(() => null)
+      toast.error(err?.error || 'Could not unblock member on server.')
+      return
+    }
+    unblacklistMember(member.id)
+    setRemoteProfile((prev: any) => (prev ? { ...prev, blacklisted: false, status: 'active', blacklistReason: null } : prev))
     toast.success(`${member.name} unblocked — turnstile access restored`)
     if (onMemberUpdated) onMemberUpdated()
   }
@@ -579,7 +591,7 @@ export default function MemberProfileDrawer({
         recipient={{
           memberId: member.id,
           memberName: member.name,
-          phone: member.phone,
+          phone: remoteProfile?.phone || member.phone,
           planName: activeMemberships[0]?.product_name,
           expiryDate: activeMemberships[0]?.expiry_date || undefined,
           memberCode: member.member_code,

@@ -599,7 +599,7 @@ export function createMember(data: Partial<Member> & Pick<Member, 'first_name' |
         memberCode: newMember.member_code,
         name: newMember.name,
         expiryFrom: primaryMs?.activation_date || newMember.joined_date,
-        expiryTo: primaryMs?.expiry_date || '2026-12-31',
+        expiryTo: primaryMs?.expiry_date || new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10),
         status: newMember.status,
       }),
     }).catch(() => {})
@@ -651,7 +651,7 @@ export function updateMember(id: string, updates: Partial<Member>): Member | nul
           memberCode: updated.member_code,
           name: updated.name,
           expiryFrom: primaryMs?.activation_date || updated.joined_date,
-          expiryTo: primaryMs?.expiry_date || '2026-12-31',
+          expiryTo: primaryMs?.expiry_date || new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10),
           status: updated.blacklisted ? 'blacklisted' : updated.status,
         }),
       }).catch(() => {})

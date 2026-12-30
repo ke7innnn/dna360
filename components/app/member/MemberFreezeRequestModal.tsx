@@ -1,14 +1,14 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import { PauseCircle, Calendar, AlertTriangle, ShieldCheck } from 'lucide-react'
 import { Modal } from '@/components/app/ui/modal'
 import { Button } from '@/components/app/ui/button'
 import { Input } from '@/components/app/ui/input'
 import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from '@/components/app/ui/select'
-import { submitFreezeRequest } from '@/lib/memberportal'
 import type { MemberFreezeRequest } from '@/types/memberportal'
 import { toast } from '@/components/app/ui/toast'
+import { toLocalDateStr, localDateOffset } from '@/lib/dates'
 
 import { useAuth } from '@/context/AuthContext'
 
@@ -22,36 +22,53 @@ export default function MemberFreezeRequestModal({
   onRequestSubmitted?: () => void
 }) {
   const { user } = useAuth()
-  const [startDate, setStartDate] = useState(() => new Date().toISOString().slice(0, 10))
-  const [endDate, setEndDate] = useState(() => {
-    const d = new Date()
-    d.setDate(d.getDate() + 21)
-    return d.toISOString().slice(0, 10)
-  })
+  const [startDate, setStartDate] = useState(() => toLocalDateStr())
+  const [endDate, setEndDate] = useState(() => localDateOffset(21))
   const [daysCount, setDaysCount] = useState(21)
   const [reason, setReason] = useState<MemberFreezeRequest['reason']>('Travel / Relocation')
   const [notes, setNotes] = useState('')
   const [loading, setLoading] = useState(false)
 
-  const handleSubmit = (e: React.FormEvent) => {
+  // Keep endDate synced whenever startDate or daysCount changes
+  useEffect(() => {
+    if (!startDate) return
+    const d = new Date(`${startDate}T00:00:00`)
+    if (Number.isNaN(d.getTime())) return
+    d.setDate(d.getDate() + daysCount)
+    setEndDate(toLocalDateStr(d))
+  }, [startDate, daysCount])
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setLoading(true)
 
-    submitFreezeRequest({
-      startDate,
-      endDate,
-      daysCount,
-      reason,
-      notes: notes.trim() || undefined,
-    }, user?.id)
-
-    setLoading(false)
-    toast.success(`Freeze Request Submitted`, {
-      description: `Request for ${daysCount} days pause sent to front desk management for approval.`,
-    })
-
-    if (onRequestSubmitted) onRequestSubmitted()
-    onOpenChange(false)
+    try {
+      const res = await fetch('/api/member/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'FREEZE_REQUEST',
+          startDate,
+          endDate,
+          daysCount,
+          reason: notes.trim() ? `${reason}: ${notes.trim()}` : reason,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast.error(data?.error || 'Could not submit freeze request.')
+        return
+      }
+      toast.success(`Freeze Request Submitted`, {
+        description: `Request for ${daysCount} days pause sent to front desk management for approval.`,
+      })
+      if (onRequestSubmitted) onRequestSubmitted()
+      onOpenChange(false)
+    } catch {
+      toast.error('Network error submitting freeze request.')
+    } finally {
+      setLoading(false)
+    }
   }
 
   return (

@@ -142,7 +142,10 @@ export async function resolveAccountByIdentifier(identifier: string): Promise<Re
           ],
         },
       })
-      if (dbMember && !dbMember.blacklisted) {
+      if (dbMember) {
+        if (dbMember.blacklisted || String(dbMember.status || '').toLowerCase() === 'blacklisted') {
+          return null
+        }
         member = {
           id: dbMember.id,
           name: dbMember.name,

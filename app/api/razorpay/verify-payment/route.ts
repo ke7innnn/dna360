@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyRazorpaySignature, fetchRazorpayOrder } from '@/lib/razorpay'
 import { getServerSession } from '@/lib/server-auth'
-import { getOrderMapping, getOrderMappingAsync, markOrderVerified, saveOrderMapping } from '@/lib/razorpay-orders'
+import { getOrderMapping, getOrderMappingAsync, markOrderVerified, releaseOrderClaim, saveOrderMapping } from '@/lib/razorpay-orders'
 import { getStoredInvoices, saveInvoices } from '@/lib/billing'
 import { logAuditEvent } from '@/lib/audit'
 import { recordPaymentInDb, applyPlanPurchaseInDb } from '@/lib/db/member-repo'
@@ -174,23 +174,28 @@ export async function POST(req: NextRequest) {
       saveInvoices(invoices)
     }
 
-    // 7. Persist payment & plan activation in PostgreSQL (throws -> HTTP 500 on real DB error)
-    await recordPaymentInDb({
-      invoiceId: orderRecord.invoiceId,
-      memberId: orderRecord.memberId,
-      amountMinor: orderRecord.expectedAmountMinor,
-      transactionRef: paymentId,
-      mode: 'Razorpay Live',
-    })
-
-    if (orderRecord.planId) {
-      await applyPlanPurchaseInDb({
-        memberId: orderRecord.memberId,
-        planId: orderRecord.planId,
-        amountMinor: orderRecord.expectedAmountMinor,
-        paymentRef: paymentId,
+    // 7. Persist payment & plan activation in PostgreSQL (release claim on error so retries succeed)
+    try {
+      await recordPaymentInDb({
         invoiceId: orderRecord.invoiceId,
+        memberId: orderRecord.memberId,
+        amountMinor: orderRecord.expectedAmountMinor,
+        transactionRef: paymentId,
+        mode: 'Razorpay Live',
       })
+
+      if (orderRecord.planId) {
+        await applyPlanPurchaseInDb({
+          memberId: orderRecord.memberId,
+          planId: orderRecord.planId,
+          amountMinor: orderRecord.expectedAmountMinor,
+          paymentRef: paymentId,
+          invoiceId: orderRecord.invoiceId,
+        })
+      }
+    } catch (dbErr) {
+      await releaseOrderClaim(orderId)
+      throw dbErr
     }
 
     // 7. Write audit log for successful payment settlement

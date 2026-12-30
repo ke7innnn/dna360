@@ -164,6 +164,32 @@ export default function CreateInvoiceModal({
       .slice(0, 10)
   }, [members, memberSearchQuery, memberStatusFilter])
 
+  // Recalculate expiryDate whenever selected product or activationDate changes
+  useEffect(() => {
+    const prod = products.find((p) => p.id === selectedProductId)
+    if (!prod || !activationDate) return
+    const base = new Date(`${activationDate}T00:00:00`)
+    if (Number.isNaN(base.getTime())) return
+    const durationDays = Number(prod.validity_days || 0)
+    if (durationDays > 0) {
+      base.setDate(base.getDate() + durationDays)
+    } else if (/day\s*pass/i.test(prod.name || '')) {
+      base.setDate(base.getDate() + 1)
+    } else if (/1\s*month|monthly/i.test(prod.name || '')) {
+      base.setMonth(base.getMonth() + 1)
+    } else if (/3\s*month|quarter/i.test(prod.name || '')) {
+      base.setMonth(base.getMonth() + 3)
+    } else if (/6\s*month|half/i.test(prod.name || '')) {
+      base.setMonth(base.getMonth() + 6)
+    } else {
+      base.setFullYear(base.getFullYear() + 1)
+    }
+    const y = base.getFullYear()
+    const m = String(base.getMonth() + 1).padStart(2, '0')
+    const d = String(base.getDate()).padStart(2, '0')
+    setExpiryDate(`${y}-${m}-${d}`)
+  }, [selectedProductId, activationDate, products])
+
   // Available Product categories
   const categories = useMemo(() => {
     const cats = Array.from(new Set(products.map((p) => p.category)))
@@ -408,6 +434,7 @@ export default function CreateInvoiceModal({
         body: JSON.stringify({
           invoiceId: pendingInvoice.id,
           invoiceData: pendingInvoice,
+          planId: selectedProduct.id,
           receipt: `rcpt_${pendingInvoice.id}`,
         }),
       })
@@ -421,6 +448,7 @@ export default function CreateInvoiceModal({
       const { openRazorpayCheckout } = await import('@/lib/razorpay')
       await openRazorpayCheckout({
         orderId: data.orderId,
+        keyId: data.keyId,
         amountMinor: netPayableMinor,
         name: 'DNA 360 Gym & Wellness',
         description: selectedProduct.name,

@@ -27,7 +27,13 @@ export default function PosRetailModal({
   onSaleCompleted?: (sale: PosSale) => void
 }) {
   const products = getStoredPosProducts()
-  const members = getStoredMembers()
+  const [membersTick, setMembersTick] = useState(0)
+  React.useEffect(() => {
+    const onMembersUpdated = () => setMembersTick((t) => t + 1)
+    window.addEventListener('dna360_members_updated', onMembersUpdated)
+    return () => window.removeEventListener('dna360_members_updated', onMembersUpdated)
+  }, [])
+  const members = React.useMemo(() => getStoredMembers(), [membersTick, open])
 
   const [activeCategory, setActiveCategory] = useState<string>('all')
   const [cart, setCart] = useState<{ product: PosProduct; quantity: number }[]>([])
@@ -36,6 +42,12 @@ export default function PosRetailModal({
   const [guestName, setGuestName] = useState('Walk-In Guest')
   const [paymentMode, setPaymentMode] = useState<PosSale['paymentMode']>('UPI')
   const [loading, setLoading] = useState(false)
+
+  React.useEffect(() => {
+    if (members.length > 0 && !members.some((m) => m.id === selectedMemberId)) {
+      setSelectedMemberId(members[0].id)
+    }
+  }, [members, selectedMemberId])
 
   const filteredProducts = activeCategory === 'all'
     ? products

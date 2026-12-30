@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createRazorpayOrder } from '@/lib/razorpay'
 import { getServerSession } from '@/lib/server-auth'
 import { hasCapability } from '@/config/permissions'
+import { isSyntheticMemberEmail } from '@/lib/live-status'
 import { getInvoiceById, getStoredInvoices, saveInvoices, issueInvoice, buildLineItem, getStoredPlans } from '@/lib/billing'
 import { saveOrderMapping } from '@/lib/razorpay-orders'
 import { prisma } from '@/lib/prisma'
@@ -91,6 +92,16 @@ export async function POST(req: NextRequest) {
           targetInvoice = invoiceData
         }
       }
+
+      // Allow authorized staff invoice checkouts to pass planId so webhooks still activate if browser closes
+      if (targetInvoice && planId && typeof planId === 'string') {
+        const matched = getStoredPlans().find(
+          (p) => p.id.toLowerCase() === planId.trim().toLowerCase() || p.slug?.toLowerCase() === planId.trim().toLowerCase()
+        )
+        if (matched) {
+          purchasedPlan = { id: matched.id, title: matched.name }
+        }
+      }
     }
     // 3. Scenario B: Plan purchase / upgrade requested by authenticated member
     else if (planType || planId) {
@@ -117,7 +128,7 @@ export async function POST(req: NextRequest) {
         )
       }
       const memberName = session.user.name || 'Member'
-      const memberEmail = session.user.email || undefined
+      const memberEmail = isSyntheticMemberEmail(session.user.email) ? undefined : session.user.email || undefined
       const memberPhone = session.user.phone || ''
 
       const lineItem = buildLineItem({

@@ -112,7 +112,11 @@ export default function WhatsAppComposeModal({
   if (!isOpen) return null
 
   const cleanRecipientPhone = (recipient.phone || '').replace(/[^0-9]/g, '')
-  const hasValidPhone = cleanRecipientPhone.length >= 10 && cleanRecipientPhone.length <= 15
+  const isMaskedWithMemberId =
+    Boolean(recipient.memberId) && /[*X•]/.test(recipient.phone || '')
+  const hasValidPhone =
+    (cleanRecipientPhone.length >= 10 && cleanRecipientPhone.length <= 15) ||
+    isMaskedWithMemberId
 
   // Build current merged variables
   const currentVariables: Record<string, string> = {
@@ -244,7 +248,7 @@ export default function WhatsAppComposeModal({
             </div>
             <div className="flex items-center gap-1.5 font-data text-xs text-[#25D366] bg-[rgba(37,211,102,0.10)] border border-[rgba(37,211,102,0.20)] px-2.5 py-1 rounded-full">
               <Phone className="w-3 h-3" />
-              <span>{hasValidPhone ? maskPhoneNumber(recipient.phone) : 'Missing phone'}</span>
+              <span>{hasValidPhone ? (isMaskedWithMemberId ? recipient.phone : maskPhoneNumber(recipient.phone)) : 'Missing phone'}</span>
             </div>
           </div>
 

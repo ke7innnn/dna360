@@ -233,21 +233,65 @@ export async function queueAdmsCommandsBulkPersistent(
  */
 export async function dequeueAdmsCommandsPersistent(
   serialNumber: string,
-  maxBatch = 5
+  maxBatch = 15
 ): Promise<AdmsQueuedCommand[]> {
   const sn = normalizeSn(serialNumber)
   const defaultSn = normalizeSn(DEFAULT_ESSL_CONFIG.deviceCode)
   const targetSns = Array.from(new Set([sn, defaultSn, '*']))
 
   try {
-    const rows = await prisma.coachNote.findMany({
+    // 1. Prioritize urgent door relay commands (AC_UNLOCK / AC_LOCK) ahead of bulk USERINFO syncs
+    const urgentRows = await prisma.coachNote.findMany({
       where: {
         authorId: CMD_PENDING_AUTHOR,
         memberId: { in: targetSns },
+        body: { contains: '"AC_' },
       },
       orderBy: { createdAt: 'asc' },
       take: maxBatch,
     })
+
+    const nowMs = Date.now()
+    const validUrgentRows: typeof urgentRows = []
+    const expiredUnlockIds: string[] = []
+
+    for (const row of urgentRows) {
+      try {
+        const item = JSON.parse(row.body) as AdmsQueuedCommand
+        const createdMs = item?.createdAt ? new Date(item.createdAt).getTime() : row.createdAt.getTime()
+        // Never fire stale AC_UNLOCK commands (>90s old) unattended when an offline door reconnects
+        if (item?.command === 'AC_UNLOCK' && nowMs - createdMs > 90_000) {
+          expiredUnlockIds.push(row.id)
+        } else {
+          validUrgentRows.push(row)
+        }
+      } catch {
+        expiredUnlockIds.push(row.id)
+      }
+    }
+
+    if (expiredUnlockIds.length > 0) {
+      await prisma.coachNote.updateMany({
+        where: { id: { in: expiredUnlockIds }, authorId: CMD_PENDING_AUTHOR },
+        data: { authorId: CMD_DONE_AUTHOR, readAt: new Date() },
+      })
+    }
+
+    const remaining = Math.max(0, maxBatch - validUrgentRows.length)
+    const regularRows =
+      remaining > 0
+        ? await prisma.coachNote.findMany({
+            where: {
+              authorId: CMD_PENDING_AUTHOR,
+              memberId: { in: targetSns },
+              NOT: { body: { contains: '"AC_' } },
+            },
+            orderBy: { createdAt: 'asc' },
+            take: remaining,
+          })
+        : []
+
+    const rows = [...validUrgentRows, ...regularRows]
 
     if (rows.length > 0) {
       const ids = rows.map((r) => r.id)

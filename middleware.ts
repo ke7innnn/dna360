@@ -312,7 +312,13 @@ export async function middleware(req: NextRequest) {
     if (session.must_change_password === true) {
       const isAllowedPwdPath =
         pathname === '/change-password' ||
+        pathname === '/forgot-password' ||
+        pathname === '/privacy-policy' ||
+        pathname === '/terms-and-conditions' ||
+        pathname === '/cancellation-refund-policy' ||
         pathname === '/api/auth/change-password' ||
+        pathname === '/api/auth/session' ||
+        pathname === '/api/auth/login' ||
         pathname === '/api/auth/logout' ||
         pathname.startsWith('/_next/')
 

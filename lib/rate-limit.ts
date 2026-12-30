@@ -7,6 +7,7 @@ export interface LoginAttemptTracker {
 }
 
 const MAX_FAILED_ATTEMPTS = 5
+const MAX_IP_FAILED_ATTEMPTS = 25 // Higher NAT threshold so shared gym Wi-Fi isn't locked out by 5 typos across different users
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000 // 15 minutes
 const ATTEMPT_WINDOW_MS = 15 * 60 * 1000   // 15 minutes
 const MAX_EXPORTS_PER_HOUR = 3
@@ -184,12 +185,13 @@ export async function recordFailedAttempt(identifier: string, ip?: string): Prom
 
     mem.attempts += 1
 
-    if (mem.attempts >= MAX_FAILED_ATTEMPTS) {
+    const keyMax = key.startsWith('ip:') ? MAX_IP_FAILED_ATTEMPTS : MAX_FAILED_ATTEMPTS
+    if (mem.attempts >= keyMax) {
       mem.lockedUntil = now + LOCKOUT_DURATION_MS
       finalIsLocked = true
       minRemainingAttempts = 0
     } else {
-      minRemainingAttempts = Math.min(minRemainingAttempts, MAX_FAILED_ATTEMPTS - mem.attempts)
+      minRemainingAttempts = Math.min(minRemainingAttempts, keyMax - mem.attempts)
     }
 
     memoryLoginAttempts.set(key, mem)

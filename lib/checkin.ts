@@ -78,6 +78,18 @@ export function evaluateCheckIn(member: Member): CheckInResult {
     }
   }
 
+  // 1b. Frozen check — paused memberships cannot unlock gates
+  if (String(member.status || '').toLowerCase() === 'frozen') {
+    return {
+      decision: 'DENIED_EXPIRED',
+      reason: 'Membership is currently frozen. Turnstile access is paused until the unfreeze date.',
+      isGracePeriod: false,
+      graceDaysRemaining: 0,
+      specialInclusions: member.special_inclusions,
+      adjustmentCreditsRemaining: member.adjustment_credits_remaining,
+    }
+  }
+
   // 2. Check for any active or grace-period membership
   const activeMemberships = member.active_memberships.filter(m => {
     const status = getEffectiveStatus(m)

@@ -10,6 +10,7 @@ import type { GymPlan } from '@/types/billing'
 import { formatINR, cn } from '@/lib/utils'
 import { toast } from '@/components/app/ui/toast'
 import { openRazorpayCheckout } from '@/lib/razorpay'
+import { isSyntheticMemberEmail } from '@/lib/live-status'
 import { useAuth } from '@/context/AuthContext'
 
 export default function MemberUpgradeModal({
@@ -76,7 +77,7 @@ export default function MemberUpgradeModal({
         description: selectedPlan.name,
         prefill: {
           name: user?.name || 'Member',
-          email: user?.email || '',
+          email: isSyntheticMemberEmail(user?.email) ? '' : user?.email || '',
           contact: user?.phone || '',
         },
         onSuccess: async (rzpRes) => {
@@ -97,18 +98,7 @@ export default function MemberUpgradeModal({
               throw new Error(vData.error || 'Payment signature verification failed.')
             }
 
-            // 4. Refresh local cache if seeded member exists locally (never throw for Supabase-only members)
-            try {
-              renewOrUpgradePlan(
-                selectedPlan,
-                vData.amountMinor || data.amount,
-                user?.id,
-                rzpRes.razorpay_payment_id
-              )
-            } catch {
-              // Real Supabase members already applied via verify-payment -> applyPlanPurchaseInDb
-            }
-
+            // 4. Plan & payment are already persisted atomically by verify-payment -> recordPaymentInDb & applyPlanPurchaseInDb
             toast.success('Membership & Package Activated!', {
               description: `${selectedPlan.name} confirmed via Razorpay (Ref: ${rzpRes.razorpay_payment_id})`,
             })

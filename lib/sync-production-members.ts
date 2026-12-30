@@ -105,14 +105,14 @@ export async function syncProductionMembersToDb(options: {
   const [existingMembers, existingMemberships] = await Promise.all([
     prisma.member.findMany({
       where: { id: { startsWith: 'prod_mem_' } },
-      select: { id: true },
+      select: { id: true, status: true, blacklisted: true },
     }),
     prisma.membership.findMany({
       where: { id: { startsWith: 'prod_ms_' } },
       select: { id: true },
     }),
   ])
-  const existingMemberIds = new Set(existingMembers.map((r) => r.id))
+  const existingMemberMap = new Map(existingMembers.map((r) => [r.id, r]))
   const existingMsIds = new Set(existingMemberships.map((r) => r.id))
 
   const membersToCreate: Array<any> = []
@@ -134,7 +134,8 @@ export async function syncProductionMembersToDb(options: {
 
     // Safe idempotent sync: never overwrites attendanceStreak, totalCheckIns,
     // lastVisitAt, blacklisted, assignedTrainerId, or saved auth_pw_* credentials.
-    if (!existingMemberIds.has(m.id)) {
+    const existingMem = existingMemberMap.get(m.id)
+    if (!existingMem) {
       membersToCreate.push({
         id: m.id,
         memberCode: m.memberCode,
@@ -153,6 +154,10 @@ export async function syncProductionMembersToDb(options: {
         adjustmentCreditsRemaining: m.category === 'reformer_pilates' ? 2 : 0,
       })
     } else {
+      const keepHeldStatus =
+        Boolean(existingMem.blacklisted) ||
+        String(existingMem.status || '').toLowerCase() === 'frozen' ||
+        String(existingMem.status || '').toLowerCase() === 'blacklisted'
       membersToUpdate.push({
         id: m.id,
         data: {
@@ -163,6 +168,7 @@ export async function syncProductionMembersToDb(options: {
           gender: m.gender,
           dob: m.dob,
           ...(m.phoneNeedsVerification ? {} : { phone: m.phone }),
+          ...(keepHeldStatus ? {} : { status: liveStatus }),
           specialInclusions: m.specialInclusions,
           joinedDate: m.validFrom,
         },

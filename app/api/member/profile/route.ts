@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from '@/lib/server-auth'
 import { prisma } from '@/lib/prisma'
 import { toLocalDateStr, localDateOffset, parseLocalDate } from '@/lib/dates'
+import {
+  computeLiveMemberStatusFromDates,
+  isMembershipCurrentlyValid,
+} from '@/lib/live-status'
+import { revokeAllSessionsForUser } from '@/lib/server-auth'
 
 export const dynamic = 'force-dynamic'
 
@@ -53,11 +58,7 @@ async function resolveTargetMember(req: NextRequest, bodyMemberId?: string | nul
   if (!targetMemberId) return { member: null, forbidden: false, user: session.user, isMember }
 
   const orConditions: any[] = isMember
-    ? [
-        { id: session.user.id },
-        ...(session.user.email ? [{ email: session.user.email }] : []),
-        ...(session.user.phone ? [{ phone: session.user.phone }] : []),
-      ]
+    ? [{ id: session.user.id }]
     : [
         { id: targetMemberId },
         { memberCode: targetMemberId },
@@ -66,7 +67,7 @@ async function resolveTargetMember(req: NextRequest, bodyMemberId?: string | nul
         { name: { equals: targetMemberId, mode: 'insensitive' } },
       ]
 
-  const member = await prisma.member.findFirst({
+  let member = await prisma.member.findFirst({
     where: {
       OR: orConditions,
     },
@@ -94,6 +95,28 @@ async function resolveTargetMember(req: NextRequest, bodyMemberId?: string | nul
       },
     },
   })
+
+  // Safe member fallback only if exact session ID was not found (e.g. legacy seeded mapping)
+  if (!member && isMember && (session.user.email || session.user.phone)) {
+    member = await prisma.member.findFirst({
+      where: {
+        OR: [
+          ...(session.user.email ? [{ email: session.user.email }] : []),
+          ...(session.user.phone ? [{ phone: session.user.phone }] : []),
+        ],
+      },
+      include: {
+        memberships: { orderBy: { createdAt: 'desc' } },
+        bookings: {
+          where: { status: { in: ['confirmed', 'waitlisted'] } },
+          include: { session: true },
+          orderBy: { bookedAt: 'desc' },
+          take: 10,
+        },
+        ptSessionLogs: { orderBy: { date: 'desc' }, take: 10 },
+      },
+    })
+  }
 
   if (!member) {
     return { member: null, forbidden: false, user: session.user, isMember }
@@ -166,14 +189,14 @@ export async function GET(req: NextRequest) {
     ])
     const latestMetric = recentMetrics[0] || null
 
-    const activeGymMs = member.memberships.find(
-      (m) => m.status === 'active' && m.category === 'gym_membership'
-    )
-    const primaryMs = activeGymMs || member.memberships.find((m) => m.status === 'active') || member.memberships[0]
+    const liveStatus = computeLiveMemberStatusFromDates(member)
+    const activeValidMemberships = member.memberships.filter((ms) => isMembershipCurrentlyValid(ms, true))
+    const activeGymMs = activeValidMemberships.find((m) => m.category === 'gym_membership')
+    const primaryMs = activeGymMs || activeValidMemberships[0] || member.memberships[0]
 
     const ptMs = member.memberships.find(
       (m) =>
-        m.status === 'active' &&
+        isMembershipCurrentlyValid(m, false) &&
         m.category !== 'reformer_pilates' &&
         (m.category === 'personal_training' ||
           m.category === 'pt' ||
@@ -202,7 +225,7 @@ export async function GET(req: NextRequest) {
       gender: member.gender,
       dob: member.dob,
       joinedDate: member.joinedDate,
-      status: member.blacklisted ? 'blacklisted' : member.status,
+      status: liveStatus,
       blacklisted: Boolean(member.blacklisted),
       blacklistReason: member.blacklistReason || null,
       referralCode: member.referralCode || member.memberCode,
@@ -212,8 +235,7 @@ export async function GET(req: NextRequest) {
       branchName: 'DNA 360 Powai',
       expiryDate: expiry,
       daysRemaining: daysUntil(expiry),
-      activePlans: member.memberships
-        .filter((ms) => ms.status === 'active')
+      activePlans: activeValidMemberships
         .map((ms) => ({
           id: ms.id,
           productId: ms.productId,
@@ -318,19 +340,19 @@ export async function PATCH(req: NextRequest) {
       if (lastLocal === yesterdayLocal) return (currentStreak || 0) + 1
       return 1
     }
-    const memberStatusLower = String(member.status || '').toLowerCase()
+    const liveStatus = computeLiveMemberStatusFromDates(member, todayLocal)
     const isRestrictedMember =
       Boolean(member.blacklisted) ||
-      memberStatusLower === 'blacklisted' ||
-      memberStatusLower === 'frozen' ||
-      memberStatusLower === 'inactive'
+      liveStatus === 'blacklisted' ||
+      liveStatus === 'frozen' ||
+      liveStatus === 'inactive'
 
     // 0. Gate Check-In -> active-status guard + 30-min dedup cooldown + real streak reset
     if (action === 'GATE_CHECKIN') {
       if (isRestrictedMember) {
         return NextResponse.json(
           {
-            error: `Access denied: Account is ${member.blacklisted ? 'blacklisted' : memberStatusLower}.`,
+            error: `Access denied: Account is ${member.blacklisted ? 'blacklisted' : liveStatus}.`,
           },
           { status: 403 }
         )
@@ -418,7 +440,7 @@ export async function PATCH(req: NextRequest) {
       if (isMember) {
         if (isRestrictedMember) {
           return NextResponse.json(
-            { error: `Cannot request freeze while account is ${member.blacklisted ? 'blacklisted' : memberStatusLower}.` },
+            { error: `Cannot request freeze while account is ${member.blacklisted ? 'blacklisted' : liveStatus}.` },
             { status: 403 }
           )
         }
@@ -482,7 +504,9 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ error: 'Forbidden: Staff permission required to approve freezes.' }, { status: 403 })
       }
 
-      const activeMs = member.memberships.find((m) => m.status === 'active')
+      const activeMs =
+        member.memberships.find((m) => m.status === 'active' && m.category === 'gym_membership') ||
+        member.memberships.find((m) => m.status === 'active')
       let newExpiry: string | null = activeMs?.expiryDate || null
 
       await prisma.$transaction(async (tx) => {
@@ -546,6 +570,38 @@ export async function PATCH(req: NextRequest) {
         status: 'approved',
         newExpiryDate: newExpiry,
         daysExtended: daysCount,
+      })
+    }
+
+    // 2b. Staff Unfreeze Member -> recomputes live status from memberships and unblocks eSSL door
+    if (action === 'UNFREEZE_MEMBER') {
+      if (!PROFILE_EDIT_STAFF_ROLES.has(roleSlug)) {
+        return NextResponse.json({ error: 'Forbidden: Staff permission required to unfreeze members.' }, { status: 403 })
+      }
+      const restoredStatus = computeLiveMemberStatusFromDates({
+        ...member,
+        status: 'active',
+        blacklisted: Boolean(member.blacklisted),
+      })
+      await prisma.member.update({
+        where: { id: member.id },
+        data: { status: restoredStatus },
+      })
+      if (process.env.NODE_ENV !== 'test' && restoredStatus !== 'blacklisted' && restoredStatus !== 'inactive') {
+        try {
+          const { DEFAULT_ESSL_CONFIG } = await import('@/lib/essl')
+          const { queueAdmsCommandPersistent, buildAdmsBlockCommand } = await import('@/lib/essl-adms-store')
+          await queueAdmsCommandPersistent(
+            DEFAULT_ESSL_CONFIG.deviceCode,
+            buildAdmsBlockCommand(member.memberCode, 'Unblock')
+          )
+        } catch {
+          // non-blocking hardware sync
+        }
+      }
+      return NextResponse.json({
+        success: true,
+        status: restoredStatus,
       })
     }
 
@@ -626,6 +682,28 @@ export async function PATCH(req: NextRequest) {
     const updated = Object.keys(updateData).length > 0
       ? await prisma.member.update({ where: { id: member.id }, data: updateData })
       : member
+
+    // Sync blacklist/freeze status changes to eSSL door & revoke active member sessions immediately
+    const becameBlacklisted =
+      updateData.blacklisted === true || String(updateData.status || '').toLowerCase() === 'blacklisted'
+    const becameFrozen = String(updateData.status || '').toLowerCase() === 'frozen'
+    const becameUnblocked = updateData.blacklisted === false && !member.blacklisted === false
+
+    if (becameBlacklisted) {
+      revokeAllSessionsForUser(member.id)
+    }
+    if (process.env.NODE_ENV !== 'test' && (becameBlacklisted || becameFrozen || becameUnblocked)) {
+      try {
+        const { DEFAULT_ESSL_CONFIG } = await import('@/lib/essl')
+        const { queueAdmsCommandPersistent, buildAdmsBlockCommand } = await import('@/lib/essl-adms-store')
+        await queueAdmsCommandPersistent(
+          DEFAULT_ESSL_CONFIG.deviceCode,
+          buildAdmsBlockCommand(member.memberCode, becameUnblocked ? 'Unblock' : 'Block')
+        )
+      } catch {
+        // non-blocking hardware sync
+      }
+    }
 
     return NextResponse.json({ success: true, memberId: updated.id })
   } catch (err: any) {

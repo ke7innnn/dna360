@@ -243,6 +243,7 @@ export default function RenewMemberModal({
         body: JSON.stringify({
           invoiceId: pendingInv.id,
           invoiceData: pendingInv,
+          planId: selectedPlan.id,
           receipt: `rcpt_rnw_${Date.now()}`,
         }),
       })
@@ -254,6 +255,7 @@ export default function RenewMemberModal({
 
       await openRazorpayCheckout({
         orderId: data.orderId,
+        keyId: data.keyId,
         amountMinor: netInclusiveMinor,
         name: 'DNA 360 Gym & Wellness',
         description: `Renewal: ${selectedPlan.name}`,

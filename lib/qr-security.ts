@@ -137,6 +137,17 @@ export function validateAndConsumeQrToken(rawText: string, now = Date.now()): Qr
 
       // Check token expiry: tokenSeed must be within [now - 90s, now + 30s] (allowing clock drift)
       const ageMs = now - tokenSeed
+      if (ageMs < -30_000) {
+        const lock = recordInvalidScan(now)
+        return {
+          valid: false,
+          error: 'EXPIRED_TOKEN',
+          message: 'QR timestamp is invalid (future dated). Please refresh your app.',
+          memberCode,
+          tokenSeed,
+          cooldownRemainingSeconds: lock.cooldownRemainingSeconds,
+        }
+      }
       if (ageMs > QR_EXPIRY_MS) {
         const lock = recordInvalidScan(now)
         return {

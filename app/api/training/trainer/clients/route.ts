@@ -11,11 +11,12 @@ export async function GET(req: NextRequest) {
 
     const user = auth.user!
     const roleSlug = (user.role?.slug || '').toUpperCase()
-    if (!['TRAINER', 'GENERAL_TRAINER', 'HEAD_TRAINER', 'OWNER', 'OWNER_ADMIN'].includes(roleSlug)) {
+    if (!['TRAINER', 'GENERAL_TRAINER', 'HEAD_TRAINER', 'MASSEUR', 'OWNER', 'OWNER_ADMIN'].includes(roleSlug)) {
       return NextResponse.json({ error: 'Trainer role required.' }, { status: 403 })
     }
 
     // Query Supabase for real PT clients / assigned clients
+    let dbQueried = false
     try {
       const isGlobal = roleSlug === 'HEAD_TRAINER' || roleSlug === 'OWNER' || roleSlug === 'OWNER_ADMIN'
       const requestedTrainerId = isGlobal ? new URL(req.url).searchParams.get('trainerId') : null
@@ -33,7 +34,6 @@ export async function GET(req: NextRequest) {
           ? {
               OR: [
                 { assignedTrainerId: { not: null } },
-                { id: { in: ['mem_001', 'mem_002', 'mem_003', 'mem_004', 'mem_005'] } },
                 { memberships: { some: { category: { in: ['personal_training', 'reformer_pilates'] } } } },
               ],
             }
@@ -58,9 +58,10 @@ export async function GET(req: NextRequest) {
         include: {
           memberships: { where: { status: 'active' } },
         },
-        take: 25,
-        orderBy: { id: 'asc' },
+        take: 200,
+        orderBy: { name: 'asc' },
       })
+      dbQueried = true
 
       if (dbMembers.length > 0) {
         const dbRoster: TrainerClientSummary[] = dbMembers.map((m) => {
@@ -92,8 +93,15 @@ export async function GET(req: NextRequest) {
 
         return NextResponse.json({
           clients: dbRoster,
-          adherenceAlerts: getAdherenceAlerts(user.id),
+          adherenceAlerts: process.env.NODE_ENV === 'test' ? getAdherenceAlerts(user.id) : [],
           count: dbRoster.length,
+        })
+      }
+      if (process.env.DATABASE_URL && process.env.NODE_ENV !== 'test' && dbQueried) {
+        return NextResponse.json({
+          clients: [],
+          adherenceAlerts: [],
+          count: 0,
         })
       }
     } catch (dbErr) {

@@ -19,6 +19,7 @@ import { toast } from '@/components/app/ui/toast'
 
 import { useAuth } from '@/context/AuthContext'
 import { useMemberPortalSync } from '@/hooks/useMemberPortalSync'
+import { isSyntheticMemberEmail } from '@/lib/live-status'
 
 export default function MemberOnboardingForkPage() {
   const router = useRouter()
@@ -59,7 +60,9 @@ export default function MemberOnboardingForkPage() {
         body: JSON.stringify({
           name: profile?.memberName || user?.name || 'Member PT Inquiry',
           phone: profile?.phone || user?.phone || '',
-          email: profile?.email || user?.email || undefined,
+          email: isSyntheticMemberEmail(profile?.email || user?.email)
+            ? undefined
+            : profile?.email || user?.email || undefined,
           interest: 'Personal Training (1-on-1 Coaching)',
           source: 'Member App Onboarding',
           notes: `Member ${profile?.memberCode || user?.id || ''} requested trainer assignment via /m/onboarding`,

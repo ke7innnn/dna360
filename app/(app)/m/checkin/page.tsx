@@ -7,6 +7,7 @@ import { useAuth } from '@/context/AuthContext'
 import { toast } from '@/components/app/ui/toast'
 import { QRCodeSVG } from 'qrcode.react'
 import { useMemberPortalSync } from '@/hooks/useMemberPortalSync'
+import { localDateOffset } from '@/lib/dates'
 
 export default function MemberCheckinPage() {
   const { user } = useAuth()
@@ -16,7 +17,7 @@ export default function MemberCheckinPage() {
   const memberCode = profile?.memberCode || (user as any)?.member_code || ''
   const planName = profile?.planName || 'No Active Plan'
   const memberStatus = profile?.status || 'active'
-  const todayIso = new Date().toISOString().slice(0, 10)
+  const graceCutoffIso = localDateOffset(-7)
   const isExpiredOrBlocked = Boolean(
     profile &&
       (profile.blacklisted ||
@@ -24,7 +25,7 @@ export default function MemberCheckinPage() {
         memberStatus === 'blacklisted' ||
         memberStatus === 'frozen' ||
         (profile.activePlans.length === 0 && !profile.expiryDate) ||
-        (profile.expiryDate && profile.expiryDate < todayIso && memberStatus !== 'grace_period'))
+        (profile.expiryDate && profile.expiryDate < graceCutoffIso))
   )
 
   const [secondsRemaining, setSecondsRemaining] = useState(30)

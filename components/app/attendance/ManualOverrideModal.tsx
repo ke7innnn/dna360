@@ -24,7 +24,13 @@ export default function ManualOverrideModal({
   gateId?: string
   onOverridden?: () => void
 }) {
-  const members = getStoredMembers()
+  const [membersTick, setMembersTick] = useState(0)
+  React.useEffect(() => {
+    const onMembersUpdated = () => setMembersTick((t) => t + 1)
+    window.addEventListener('dna360_members_updated', onMembersUpdated)
+    return () => window.removeEventListener('dna360_members_updated', onMembersUpdated)
+  }, [])
+  const members = React.useMemo(() => getStoredMembers(), [membersTick, open])
   const [memberSearch, setMemberSearch] = useState('')
   const filteredMembers = members.filter((m) => {
     if (!memberSearch.trim()) return true
@@ -36,7 +42,17 @@ export default function ManualOverrideModal({
     )
   })
   const [selectedMemberId, setSelectedMemberId] = useState(initialMember?.id || (members[0]?.id ?? ''))
-  const [gateId, setGateId] = useState('gate_pow_01')
+  const [gateId, setGateId] = useState(initialGateId || 'gate_pow_01')
+  React.useEffect(() => {
+    if (initialGateId) setGateId(initialGateId)
+  }, [initialGateId])
+  React.useEffect(() => {
+    if (initialMember?.id) {
+      setSelectedMemberId(initialMember.id)
+    } else if (members.length > 0 && !members.some((m) => m.id === selectedMemberId)) {
+      setSelectedMemberId(members[0].id)
+    }
+  }, [initialMember?.id, members, selectedMemberId])
   const [reason, setReason] = useState('Member has no mobile internet / dead phone battery')
   const [customNote, setCustomNote] = useState('')
   const [loading, setLoading] = useState(false)

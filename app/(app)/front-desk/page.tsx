@@ -351,14 +351,9 @@ export default function FrontDeskPage() {
   }
 
   const logCheckIn = (member: Member, accessStatus: 'GRANTED' | 'GRACE' | 'DENIED') => {
-    // Increment member check-in count, visit streak, and set last visit timestamp
+    // Use server-side GATE_CHECKIN as single source of truth (cooldown-deduplicated & works for front_desk role)
     if (accessStatus === 'GRANTED' || accessStatus === 'GRACE') {
       try {
-        updateMember(member.id, {
-          total_check_ins: (member.total_check_ins || 0) + 1,
-          last_visit_at: new Date().toISOString(),
-          attendance_streak: (member.attendance_streak || 0) + 1,
-        })
         fetch('/api/member/profile', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
