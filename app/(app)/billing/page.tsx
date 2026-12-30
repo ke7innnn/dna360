@@ -202,8 +202,9 @@ function BillingPageContent() {
     {
       id: 'status',
       header: 'Payment Status',
-      cell: (v) => {
-        const item = statusMap[v as InvoiceStatus] || { status: 'neutral', label: String(v) }
+      cell: (_, row) => {
+        const st = row.status as InvoiceStatus
+        const item = statusMap[st] || { status: 'neutral', label: String(st || 'pending').toUpperCase() }
         return <Badge status={item.status} size="sm">{item.label}</Badge>
       },
     },

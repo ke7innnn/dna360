@@ -1,6 +1,7 @@
 'use client'
 
 import React, { useState, useEffect } from 'react'
+import * as DialogPrimitive from '@radix-ui/react-dialog'
 import {
   MessageSquare, X, Send, ShieldCheck,
   AlertCircle, CheckCircle2, Sparkles, Phone,
@@ -209,18 +210,26 @@ export default function WhatsAppComposeModal({
   ]
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-md">
-      <div className="w-full max-w-xl bg-[#0C0E14] border border-[rgba(255,255,255,0.12)] rounded-[24px] shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 max-h-[92dvh] flex flex-col">
-        {/* Header */}
-        <div className="flex items-center justify-between p-5 border-b border-[rgba(255,255,255,0.08)] bg-gradient-to-r from-[rgba(37,211,102,0.12)] to-transparent shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[rgba(37,211,102,0.15)] border border-[rgba(37,211,102,0.30)] flex items-center justify-center text-[#25D366] shadow-[0_0_12px_rgba(37,211,102,0.25)]">
-              <MessageSquare className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="font-display font-semibold text-base text-[var(--ink)]">
-                WhatsApp Cloud Official Dispatch
-              </h3>
+    <DialogPrimitive.Root open={isOpen} onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay className="fixed inset-0 z-[90] bg-black/70 backdrop-blur-md" />
+        <div className="fixed inset-0 z-[90] flex items-center justify-center p-3 sm:p-4 pointer-events-none">
+          <DialogPrimitive.Content
+            aria-describedby={undefined}
+            className="pointer-events-auto w-full max-w-xl bg-[#0C0E14] border border-[rgba(255,255,255,0.12)] rounded-[24px] shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 max-h-[92dvh] flex flex-col outline-none"
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between p-5 border-b border-[rgba(255,255,255,0.08)] bg-gradient-to-r from-[rgba(37,211,102,0.12)] to-transparent shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-[rgba(37,211,102,0.15)] border border-[rgba(37,211,102,0.30)] flex items-center justify-center text-[#25D366] shadow-[0_0_12px_rgba(37,211,102,0.25)]">
+                  <MessageSquare className="w-5 h-5" />
+                </div>
+                <div>
+                  <DialogPrimitive.Title asChild>
+                    <h3 className="font-display font-semibold text-base text-[var(--ink)]">
+                      WhatsApp Cloud Official Dispatch
+                    </h3>
+                  </DialogPrimitive.Title>
               <p className="font-ui text-xs text-[var(--muted)]">
                 Meta Official WhatsApp Business API · DNA 360 Fitness
               </p>
@@ -429,7 +438,9 @@ export default function WhatsAppComposeModal({
             {loading ? 'Transmitting...' : 'Send WhatsApp Message'}
           </Button>
         </div>
-      </div>
-    </div>
+          </DialogPrimitive.Content>
+        </div>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   )
 }
