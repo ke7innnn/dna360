@@ -14,11 +14,14 @@ import { createBooking } from '@/lib/bookings'
 import { toast } from '@/components/app/ui/toast'
 
 const TRAINERS = [
-  { id: 'usr_trainer_01', name: 'Rajesh Poojary', specialty: 'Head Coach — Strength & Conditioning' },
-  { id: 'usr_trainer_02', name: 'Aftab Memon', specialty: 'Head Coach — Hypertrophy & Recomposition' },
-  { id: 'usr_trainer_03', name: 'Hemant Shirke', specialty: 'Reformer Pilates & Power Yoga Lead' },
-  { id: 'usr_trainer_04', name: 'Zeebran Shaikh', specialty: 'Functional HIIT, MMA & Fitzone' },
-  { id: 'usr_trainer_06', name: 'Kunal Chavan', specialty: 'Body Assessment, Nutrition & CPT' },
+  { id: 'usr_staff_03', name: 'Rajesh Poojary', specialty: 'Head Coach — Strength & Conditioning' },
+  { id: 'usr_staff_04', name: 'Aftab Memon', specialty: 'Head Coach — Hypertrophy & Recomposition' },
+  { id: 'usr_staff_05', name: 'Pramod Sawant', specialty: 'Personal Trainer & Conditioning Coach' },
+  { id: 'usr_staff_06', name: 'Jateen Gaokar', specialty: 'Personal Trainer & Hypertrophy Coach' },
+  { id: 'usr_staff_07', name: 'Aditya Sarmalkar', specialty: 'Personal Trainer & Strength Coach' },
+  { id: 'usr_staff_08', name: 'Vaibhav Gawade', specialty: 'Hypertrophy & CPR Specialist' },
+  { id: 'usr_staff_09', name: 'Hussain Ansari', specialty: 'Functional & Mobility Coach' },
+  { id: 'usr_staff_15', name: 'Liladhar', specialty: 'Sports & Recovery Masseur' },
 ]
 
 const TIME_SLOTS = [

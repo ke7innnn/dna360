@@ -88,7 +88,7 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
           subtitle: 'Executive KPIs, turnstile traffic, and revenue',
           category: 'NAVIGATION',
           icon: <Flame className="w-4 h-4 text-[#60A5FA]" />,
-          allowed: true,
+          allowed: can('members.view.all') || can('checkin.operate') || can('leads.manage'),
           perform: () => {
             router.push('/overview')
             onClose()
@@ -112,7 +112,7 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
           subtitle: 'Studio schedules, Pilates, and trainer allocations',
           category: 'NAVIGATION',
           icon: <Calendar className="w-4 h-4 text-[#EC4899]" />,
-          allowed: true,
+          allowed: can('classes.manage.all') || can('classes.book_member') || can('members.view.all'),
           perform: () => {
             router.push('/classes')
             onClose()
@@ -136,9 +136,10 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
     [router, onClose, can]
   )
 
-  // Search Members (Top 8 matching)
+  // Search Members (RBAC-gated, Top 8 matching)
+  const canSearchMembers = can('members.view.all') || can('members.view.own')
   const memberResults = useMemo(() => {
-    if (!query.trim()) return []
+    if (!canSearchMembers || !query.trim()) return []
     const q = query.toLowerCase().trim()
     const allMembers = getStoredMembers()
 
@@ -150,7 +151,7 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
           m.phone.includes(q)
       )
       .slice(0, 8)
-  }, [query])
+  }, [query, canSearchMembers])
 
   // Filter Actions
   const filteredActions = useMemo(() => {

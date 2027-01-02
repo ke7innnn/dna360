@@ -153,9 +153,9 @@ export const SEEDED_PLANS: GymPlan[] = [
     slug: 'pt-premium-12',
     type: 'pt_pack',
     durationMonths: 1,
-    basePriceMinor: 1769900, // ₹17,699 inclusive
-    gstMinor: 84281,
-    totalPriceMinor: 1769900,
+    basePriceMinor: 2038800, // ₹20,388 inclusive (aligned with prod_008)
+    gstMinor: 97086,
+    totalPriceMinor: 2038800,
     taxRate: 0.05,
     ptSessionsCount: 12,
     guestPassesCount: 0,
@@ -810,6 +810,9 @@ export function recordMembershipInvoice(params: {
   memberAddress?: string
   planName?: string
   productName?: string
+  productId?: string
+  sacCode?: string
+  taxRate?: number
   amountInclusiveMinor?: number
   totalInclusiveMinor?: number
   paymentMode?: PaymentMode | string
@@ -825,17 +828,21 @@ export function recordMembershipInvoice(params: {
 }): TaxInvoice {
   const planTitle = params.planName || params.productName || 'Annual Gym Membership'
   const inclusiveAmount = params.amountInclusiveMinor ?? params.totalInclusiveMinor ?? 0
+  const discountMinor = Math.max(0, params.discountMinor || 0)
+  const unitGrossMinor = inclusiveAmount + discountMinor
   const chosenMode = params.paymentMode || params.paymentMethod || 'UPI'
-  const memberPhone = params.memberPhone || '+91 98200 00000'
+  const memberPhone = params.memberPhone || ''
+  const resolvedTaxRate = typeof params.taxRate === 'number' ? params.taxRate : 0.05
+  const resolvedSacCode = params.sacCode || (resolvedTaxRate >= 0.18 ? '998361' : '999723')
 
   const lineItem = buildLineItem({
-    productId: 'prod_membership_plan',
+    productId: params.productId || 'prod_membership_plan',
     description: planTitle,
-    sacCode: '999723', // Fitness services SAC code
-    unitPriceInclusiveMinor: inclusiveAmount,
+    sacCode: resolvedSacCode,
+    unitPriceInclusiveMinor: unitGrossMinor,
     quantity: 1,
-    discountMinor: params.discountMinor || 0,
-    taxRate: 0.05, // 5% GST
+    discountMinor,
+    taxRate: resolvedTaxRate,
   })
 
   const mode = (chosenMode.toLowerCase().includes('upi')

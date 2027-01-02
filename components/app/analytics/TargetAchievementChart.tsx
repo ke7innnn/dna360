@@ -1,18 +1,8 @@
 'use client'
 
 import React, { useState, useEffect } from 'react'
-import {
-  TrendingUp,
-  Target,
-  Award,
-  Calendar,
-  ArrowUpRight,
-  CheckCircle2,
-  AlertCircle,
-  HelpCircle,
-} from 'lucide-react'
-import { formatINR } from '@/lib/gst'
-import { getStoredInvoices } from '@/lib/billing'
+import { Target, Calendar } from 'lucide-react'
+import { toLocalDateStr, parseLocalDate } from '@/lib/dates'
 import { cn } from '@/lib/utils'
 
 export interface MonthTargetAchievement {
@@ -22,79 +12,142 @@ export interface MonthTargetAchievement {
   isCurrent?: boolean
 }
 
-function buildTwelveMonthData(invoices: any[]): MonthTargetAchievement[] {
-  const data: MonthTargetAchievement[] = []
-  const byMonth = new Map<string, number>()
+export interface RevenueTrendPoint {
+  month: string
+  label: string
+  cashCollectedMinor: number
+  billedMinor?: number
+  membershipBookAddedMinor?: number
+  newMembersCount?: number
+  invoiceCount?: number
+}
 
-  for (const inv of invoices) {
-    if (!inv || inv.status === 'void' || !inv.issueDate) continue
-    const ym = String(inv.issueDate).slice(0, 7)
-    const paid = Number(inv.paidAmountMinor ?? inv.grandTotalMinor ?? 0)
-    byMonth.set(ym, (byMonth.get(ym) || 0) + paid)
+function buildTwelveMonthSeries(
+  trend: RevenueTrendPoint[] | null,
+  invoices: any[],
+  mrrMinor: number,
+  configuredTargets: Record<string, number>
+): { data: MonthTargetAchievement[]; benchmarkLabel: string; usedBookAddedFallback: boolean } {
+  const todayStr = toLocalDateStr()
+  const [curY, curM] = todayStr.slice(0, 7).split('-').map(Number)
+  const byMonthCash = new Map<string, number>()
+
+  if (trend && trend.length > 0) {
+    for (const pt of trend) {
+      byMonthCash.set(pt.month, pt.cashCollectedMinor || 0)
+    }
+  } else {
+    for (const inv of invoices) {
+      if (!inv || inv.status === 'void' || !inv.issueDate) continue
+      const ym = String(inv.issueDate).slice(0, 7)
+      const paid = Number(inv.paidAmountMinor ?? inv.grandTotalMinor ?? 0)
+      byMonthCash.set(ym, (byMonthCash.get(ym) || 0) + paid)
+    }
   }
 
-  const nonZeroMonths = Array.from(byMonth.values()).filter((v) => v > 0)
-  const baselineTargetLakhs =
-    nonZeroMonths.length > 0
-      ? Math.max(5, Math.round((nonZeroMonths.reduce((a, b) => a + b, 0) / nonZeroMonths.length / 10000000) * 10) / 10)
-      : 12.0
+  const totalCash = Array.from(byMonthCash.values()).reduce((a, b) => a + b, 0)
+  const usedBookAddedFallback =
+    totalCash === 0 && Boolean(trend && trend.some((pt) => (pt.membershipBookAddedMinor || 0) > 0))
 
-  const now = new Date()
+  // Honest target: configured monthly target if present, else Active Portfolio MRR benchmark (NOT fake ₹12.0L!)
+  const defaultBenchmarkMinor = mrrMinor > 0 ? mrrMinor : 0
+  const benchmarkLabel = Object.keys(configuredTargets).length > 0 ? 'Configured Target' : 'Portfolio MRR Benchmark'
+
+  const data: MonthTargetAchievement[] = []
   for (let i = 11; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
+    const d = new Date(curY, curM - 1 - i, 1)
     const ymKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
     const monthShort = d.toLocaleDateString('en-US', { month: 'short' })
     const yearShort = String(d.getFullYear()).slice(-2)
     const isCurrent = i === 0
-    const minorTotal = byMonth.get(ymKey) || 0
-    const achievedLakhs = Math.round((minorTotal / 10000000) * 100) / 100
+
+    const trendPt = trend?.find((pt) => pt.month === ymKey)
+    const minorTotal = usedBookAddedFallback
+      ? trendPt?.membershipBookAddedMinor || 0
+      : byMonthCash.get(ymKey) || 0
+    const targetMinor = configuredTargets[ymKey] || defaultBenchmarkMinor
+
     data.push({
       month: `${monthShort} ${yearShort}`,
-      targetLakhs: baselineTargetLakhs,
-      achievedLakhs,
+      targetLakhs: Math.round((targetMinor / 10000000) * 100) / 100,
+      achievedLakhs: Math.round((minorTotal / 10000000) * 100) / 100,
       isCurrent,
     })
   }
-  return data
+  return { data, benchmarkLabel, usedBookAddedFallback }
 }
 
 export default function TargetAchievementChart({
   className,
   compact = false,
+  monthlyTrend: externalTrend,
+  mrrMinor: externalMrrMinor,
+  revenueTargets: externalTargets,
 }: {
   className?: string
   compact?: boolean
+  monthlyTrend?: RevenueTrendPoint[] | null
+  mrrMinor?: number
+  revenueTargets?: Record<string, number>
 }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
-  const [invoices, setInvoices] = useState<any[]>(() => getStoredInvoices())
+  const [fetchedTrend, setFetchedTrend] = useState<RevenueTrendPoint[] | null>(null)
+  const [fetchedMrr, setFetchedMrr] = useState<number>(0)
+  const [fetchedTargets, setFetchedTargets] = useState<Record<string, number>>({})
+  const [invoices, setInvoices] = useState<any[]>([])
 
   useEffect(() => {
-    fetch('/api/members?includeInvoices=true')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (Array.isArray(data?.invoices) && data.invoices.length > 0) {
-          setInvoices(data.invoices)
-        }
-      })
-      .catch(() => null)
-  }, [])
+    const load = () => {
+      if (!externalTrend) {
+        fetch('/api/revenue')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (Array.isArray(data?.monthlyTrend)) setFetchedTrend(data.monthlyTrend)
+            if (typeof data?.portfolio?.mrrMinor === 'number') setFetchedMrr(data.portfolio.mrrMinor)
+            if (data?.revenueTargets) setFetchedTargets(data.revenueTargets)
+          })
+          .catch(() => null)
+      }
+      fetch('/api/members?includeInvoices=true')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (Array.isArray(data?.invoices)) setInvoices(data.invoices)
+        })
+        .catch(() => null)
+    }
+    load()
+    window.addEventListener('dna360_invoices_updated', load)
+    window.addEventListener('dna360_members_updated', load)
+    return () => {
+      window.removeEventListener('dna360_invoices_updated', load)
+      window.removeEventListener('dna360_members_updated', load)
+    }
+  }, [externalTrend])
 
-  const twelveMonthData = React.useMemo(() => buildTwelveMonthData(invoices), [invoices])
-  const currentMonthLabel = React.useMemo(() => {
-    return new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
-  }, [])
+  const activeTrend = externalTrend ?? fetchedTrend
+  const activeMrr = externalMrrMinor ?? fetchedMrr
+  const activeTargets = externalTargets ?? fetchedTargets
 
-  // Current Month Stats
+  const { data: twelveMonthData, benchmarkLabel, usedBookAddedFallback } = React.useMemo(
+    () => buildTwelveMonthSeries(activeTrend, invoices, activeMrr, activeTargets),
+    [activeTrend, invoices, activeMrr, activeTargets]
+  )
+
+  const currentMonthLabel = React.useMemo(
+    () => parseLocalDate(`${toLocalDateStr().slice(0, 7)}-01`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
+    []
+  )
+  const dayOfMonth = Number(toLocalDateStr().slice(8, 10))
+  const [yNow, mNow] = toLocalDateStr().slice(0, 7).split('-').map(Number)
+  const daysInMonth = new Date(yNow, mNow, 0).getDate()
+
   const currentMonthData = twelveMonthData.find((d) => d.isCurrent) || twelveMonthData[twelveMonthData.length - 1]
-  const currentTargetLakhs = currentMonthData.targetLakhs
-  const currentAchievedLakhs = currentMonthData.achievedLakhs
+  const currentTargetLakhs = currentMonthData?.targetLakhs || 0
+  const currentAchievedLakhs = currentMonthData?.achievedLakhs || 0
   const currentPct = currentTargetLakhs > 0 ? Math.round((currentAchievedLakhs / currentTargetLakhs) * 1000) / 10 : 0
   const currentRemainingLakhs = Math.max(0, Math.round((currentTargetLakhs - currentAchievedLakhs) * 100) / 100)
 
-  // Max value for scaling
-  const maxLakhs = Math.max(...twelveMonthData.map((d) => Math.max(d.targetLakhs, d.achievedLakhs)), 16)
-
-  // 12-month aggregated metrics
+  const maxLakhs = Math.max(...twelveMonthData.map((d) => Math.max(d.targetLakhs, d.achievedLakhs)), 1)
   const totalTargetLakhs = twelveMonthData.reduce((acc, d) => acc + d.targetLakhs, 0)
   const totalAchievedLakhs = twelveMonthData.reduce((acc, d) => acc + d.achievedLakhs, 0)
   const overallPct = totalTargetLakhs > 0 ? Math.round((totalAchievedLakhs / totalTargetLakhs) * 1000) / 10 : 0
@@ -115,42 +168,45 @@ export default function TargetAchievementChart({
             </div>
             <div>
               <h3 className="font-display font-semibold text-lg text-white">
-                Target vs. Achievement
+                {usedBookAddedFallback ? 'Membership Book Added vs. MRR Run-Rate' : 'Target vs. Achievement'}
               </h3>
               <p className="font-ui text-xs text-[var(--ink-3)]">
-                Last 12 months historical performance &amp; current month run-rate
+                {usedBookAddedFallback
+                  ? 'Estimated catalog book value from imported join dates (post-cutover cash invoices start 1 Jan)'
+                  : `Last 12 months actual cash collections vs. ${benchmarkLabel.toLowerCase()}`}
               </p>
             </div>
           </div>
         </div>
 
-        {/* Current Month Highlight KPIs */}
         <div className="flex flex-wrap items-center gap-3">
           <div className="px-3 py-2 rounded-xl bg-white/[0.03] border border-white/[0.08]">
             <p className="text-[10px] uppercase font-bold text-[var(--ink-3)] font-data tracking-wider">
-              CURRENT MONTH TARGET
+              {benchmarkLabel.toUpperCase()}
             </p>
             <p className="text-base font-bold text-white font-data tabular-nums">
-              ₹{currentTargetLakhs.toFixed(2)}L
+              {currentTargetLakhs > 0 ? `₹${currentTargetLakhs.toFixed(2)}L` : 'Not set'}
             </p>
           </div>
 
           <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25">
             <p className="text-[10px] uppercase font-bold text-emerald-400 font-data tracking-wider">
-              ACHIEVED SO FAR
+              {usedBookAddedFallback ? 'BOOK ADDED (MTD)' : 'COLLECTED (MTD)'}
             </p>
             <p className="text-base font-bold text-emerald-300 font-data tabular-nums">
               ₹{currentAchievedLakhs.toFixed(2)}L{' '}
-              <span className="text-xs font-semibold text-emerald-400/80">({currentPct}%)</span>
+              {currentTargetLakhs > 0 && (
+                <span className="text-xs font-semibold text-emerald-400/80">({currentPct}%)</span>
+              )}
             </p>
           </div>
 
           <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25">
             <p className="text-[10px] uppercase font-bold text-amber-300 font-data tracking-wider">
-              GAP TO TARGET
+              DAY {dayOfMonth} OF {daysInMonth}
             </p>
             <p className="text-base font-bold text-amber-200 font-data tabular-nums">
-              ₹{currentRemainingLakhs.toFixed(2)}L
+              {currentTargetLakhs > 0 ? `₹${currentRemainingLakhs.toFixed(2)}L left` : '—'}
             </p>
           </div>
         </div>
@@ -161,10 +217,12 @@ export default function TargetAchievementChart({
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-ui">
           <span className="text-white/80 font-medium flex items-center gap-1.5">
             <Calendar className="w-3.5 h-3.5 text-[#38BDF8]" />
-            <span>{currentMonthLabel} Target Completion</span>
+            <span>{currentMonthLabel} {usedBookAddedFallback ? 'Membership Value Added' : 'Collection Pace'}</span>
           </span>
           <span className="font-data font-bold text-[#38BDF8] tabular-nums">
-            {currentPct}% Achieved · ₹{currentAchievedLakhs}L / ₹{currentTargetLakhs}L
+            {currentTargetLakhs > 0
+              ? `${currentPct}% · ₹${currentAchievedLakhs.toFixed(2)}L / ₹${currentTargetLakhs.toFixed(2)}L`
+              : `₹${currentAchievedLakhs.toFixed(2)}L`}
           </span>
         </div>
 
@@ -177,137 +235,74 @@ export default function TargetAchievementChart({
 
         <div className="flex items-center justify-between text-[11px] text-[var(--ink-3)] font-data">
           <span>0%</span>
-          <span>Target ₹{currentTargetLakhs}L (₹{Math.round(currentTargetLakhs * 100000).toLocaleString('en-IN')})</span>
+          <span>12M Total: ₹{totalAchievedLakhs.toFixed(2)}L{totalTargetLakhs > 0 ? ` (${overallPct}%)` : ''}</span>
           <span>100%</span>
         </div>
       </div>
 
-      {/* ─── 12-Month Target vs Achievement Bar Chart ─── */}
+      {/* ─── 12-Month Dual Comparison Bar Chart ─── */}
       <div className="space-y-3 pt-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-ui text-xs font-semibold text-white/90">
             Last 12 Months Dual Comparison (₹ Lakhs)
           </span>
-
           <div className="flex items-center gap-4 text-xs font-ui">
             <div className="flex items-center gap-1.5">
               <span className="w-3 h-3 rounded-sm bg-white/20 border border-white/40 inline-block" />
-              <span className="text-[var(--ink-3)]">Target</span>
+              <span className="text-[var(--ink-3)]">{benchmarkLabel}</span>
             </div>
             <div className="flex items-center gap-1.5">
-              <span className="w-3 h-3 rounded-sm bg-gradient-to-t from-emerald-500 to-[#38BDF8] inline-block shadow-xs" />
-              <span className="text-emerald-400 font-medium">Achieved</span>
+              <span className="w-3 h-3 rounded-sm bg-gradient-to-t from-emerald-500 to-[#38BDF8] inline-block" />
+              <span className="text-emerald-400 font-medium">
+                {usedBookAddedFallback ? 'Book Added' : 'Collected'}
+              </span>
             </div>
           </div>
         </div>
 
-        {/* Chart Visualization Canvas */}
-        <div className="overflow-x-auto pb-1">
-          <div className="relative min-w-[540px] pt-14 pb-2">
-            {/* Background grid lines */}
-            <div className="absolute inset-x-0 top-14 bottom-2 flex flex-col justify-between pointer-events-none opacity-20">
-              <div className="border-b border-white/20 w-full" />
-              <div className="border-b border-white/20 w-full" />
-              <div className="border-b border-white/20 w-full" />
-              <div className="border-b border-white/20 w-full" />
-            </div>
-
-            <div className="grid grid-cols-12 gap-1.5 sm:gap-3 items-end h-52 relative z-10">
-              {twelveMonthData.map((item, idx) => {
-                const targetHeightPct = (item.targetLakhs / maxLakhs) * 100
-                const achievedHeightPct = (item.achievedLakhs / maxLakhs) * 100
-                const isOverTarget = item.achievedLakhs >= item.targetLakhs
-                const isHovered = hoveredIdx === idx
-
-                return (
-                  <div
-                    key={item.month}
-                    className="relative flex flex-col items-center h-full justify-end group cursor-pointer"
-                    onMouseEnter={() => setHoveredIdx(idx)}
-                    onMouseLeave={() => setHoveredIdx(null)}
-                  >
-                    {/* Tooltip on Hover */}
-                    {isHovered && (
-                      <div
-                        className={cn(
-                          'absolute -top-12 z-30 px-2.5 py-1.5 rounded-lg bg-[#0F172A] border border-[#38BDF8]/40 shadow-xl text-[10.5px] text-white whitespace-nowrap pointer-events-none animate-in fade-in zoom-in-95 duration-150',
-                          idx <= 1 ? 'left-0' : idx >= 10 ? 'right-0' : 'left-1/2 -translate-x-1/2'
-                        )}
-                      >
-                      <p className="font-bold text-[#38BDF8]">{item.month} {item.isCurrent ? '(Current Month)' : ''}</p>
-                      <p className="font-data">
-                        Achieved: <b className="text-emerald-400">₹{item.achievedLakhs}L</b> / Target: ₹{item.targetLakhs}L
-                      </p>
-                      <p className="font-data text-white/60">
-                        {Math.round((item.achievedLakhs / item.targetLakhs) * 100)}% of goal
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Dual Bars Container */}
-                  <div className="flex items-end gap-1 sm:gap-1.5 w-full justify-center h-44">
-                    {/* Target Bar (Ghost/Muted) */}
-                    <div
-                      className="w-2.5 sm:w-4 rounded-t-sm bg-white/15 group-hover:bg-white/25 transition-all duration-300"
-                      style={{ height: `${targetHeightPct}%` }}
-                      title={`Target: ₹${item.targetLakhs}L`}
-                    />
-
-                    {/* Achieved Bar (Vibrant) */}
-                    <div
-                      className={cn(
-                        'w-2.5 sm:w-4 rounded-t-sm transition-all duration-300 relative',
-                        item.isCurrent
-                          ? 'bg-gradient-to-t from-emerald-600 via-emerald-400 to-[#38BDF8] animate-pulse'
-                          : isOverTarget
-                          ? 'bg-gradient-to-t from-emerald-600 to-[#34D399] group-hover:brightness-125'
-                          : 'bg-gradient-to-t from-amber-600 to-amber-400 group-hover:brightness-125'
-                      )}
-                      style={{ height: `${achievedHeightPct}%` }}
-                      title={`Achieved: ₹${item.achievedLakhs}L`}
-                    >
-                      {/* Highlight dot if target achieved */}
-                      {isOverTarget && (
-                        <div className="w-1.5 h-1.5 rounded-full bg-white absolute -top-1 left-1/2 -translate-x-1/2 shadow-xs" />
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Month Label */}
-                  <span
-                    className={cn(
-                      'text-[9px] sm:text-[10.5px] mt-2 font-data font-medium transition-colors truncate',
-                      item.isCurrent
-                        ? 'text-[#38BDF8] font-bold'
-                        : isHovered
-                        ? 'text-white'
-                        : 'text-[var(--ink-3)]'
+        <div className={cn('grid grid-cols-6 sm:grid-cols-12 gap-2 items-end pt-6', compact ? 'h-44' : 'h-56')}>
+          {twelveMonthData.map((d, i) => {
+            const tH = Math.max(4, Math.round((d.targetLakhs / maxLakhs) * 100))
+            const aH = d.achievedLakhs > 0 ? Math.max(4, Math.round((d.achievedLakhs / maxLakhs) * 100)) : 2
+            const isHovered = hoveredIdx === i
+            return (
+              <div
+                key={d.month}
+                onMouseEnter={() => setHoveredIdx(i)}
+                onMouseLeave={() => setHoveredIdx(null)}
+                className="relative flex flex-col items-center justify-end h-full gap-1.5 group cursor-pointer"
+              >
+                {isHovered && (
+                  <div className="absolute -top-2 z-20 whitespace-nowrap rounded-lg bg-[#090D18] border border-white/15 px-2 py-1 text-[10px] font-data shadow-xl pointer-events-none">
+                    <div className="font-bold text-white">{d.month}</div>
+                    <div className="text-emerald-300">₹{d.achievedLakhs.toFixed(2)}L</div>
+                    {d.targetLakhs > 0 && (
+                      <div className="text-white/50">Ref: ₹{d.targetLakhs.toFixed(2)}L</div>
                     )}
-                  >
-                    {item.month}
-                  </span>
+                  </div>
+                )}
+                <div className="flex items-end justify-center gap-1 w-full h-full px-0.5">
+                  <div
+                    className="w-2 sm:w-2.5 rounded-t bg-white/15 border border-white/25 transition-all"
+                    style={{ height: `${tH}%` }}
+                  />
+                  <div
+                    className={cn(
+                      'w-2 sm:w-2.5 rounded-t transition-all',
+                      d.isCurrent
+                        ? 'bg-gradient-to-t from-[#38BDF8] to-emerald-300 shadow-[0_0_12px_rgba(56,189,248,0.45)]'
+                        : 'bg-gradient-to-t from-emerald-600/80 to-emerald-400/90'
+                    )}
+                    style={{ height: `${aH}%` }}
+                  />
                 </div>
-              )
-            })}
-            </div>
-          </div>
+                <span className={cn('text-[9px] font-data', d.isCurrent ? 'text-[#38BDF8] font-bold' : 'text-[var(--ink-3)]')}>
+                  {d.month.split(' ')[0]}
+                </span>
+              </div>
+            )
+          })}
         </div>
-      </div>
-
-      {/* ─── Footer Aggregates Summary ─── */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-[var(--line)] text-xs text-[var(--ink-3)] font-ui">
-        <div className="flex items-center gap-2">
-          <Award className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>
-            12-Month Cumulative: <b>₹{totalAchievedLakhs.toFixed(1)}L</b> achieved vs{' '}
-            <b>₹{totalTargetLakhs.toFixed(1)}L</b> target (
-            <span className="text-emerald-400 font-bold font-data">{overallPct}%</span>)
-          </span>
-        </div>
-
-        <span className="text-[11px] font-data text-white/50">
-          Source: Base Fitness Pvt Ltd Revenue Ledger
-        </span>
       </div>
     </div>
   )

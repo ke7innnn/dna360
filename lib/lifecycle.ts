@@ -19,7 +19,8 @@ import type { MembershipRecord } from '@/types/member'
 import type { Entitlement, EntitlementState } from '@/types/entitlement'
 import type { Product } from '@/types/product'
 import { logAuditEvent } from '@/lib/audit'
-import { toLocalDateStr } from '@/lib/dates'
+import { toLocalDateStr, parseLocalDate, localDateOffset } from '@/lib/dates'
+import { getPendingConfig } from '@/lib/settings'
 
 // ─── Configuration (from settings, with defaults) ───
 
@@ -44,13 +45,24 @@ export const DEFAULT_LIFECYCLE_CONFIG: LifecycleConfig = {
 const CONFIG_KEY = 'dna360_lifecycle_config'
 
 export function getLifecycleConfig(): LifecycleConfig {
-  if (typeof window === 'undefined') return DEFAULT_LIFECYCLE_CONFIG
+  const pendingGrace = (() => {
+    try {
+      const cfg = getPendingConfig()
+      return typeof cfg?.grace_period_days === 'number' && cfg.grace_period_days >= 0
+        ? cfg.grace_period_days
+        : DEFAULT_LIFECYCLE_CONFIG.grace_period_days
+    } catch {
+      return DEFAULT_LIFECYCLE_CONFIG.grace_period_days
+    }
+  })()
+  const base: LifecycleConfig = { ...DEFAULT_LIFECYCLE_CONFIG, grace_period_days: pendingGrace }
+  if (typeof window === 'undefined') return base
   const stored = localStorage.getItem(CONFIG_KEY)
-  if (!stored) return DEFAULT_LIFECYCLE_CONFIG
+  if (!stored) return base
   try {
-    return { ...DEFAULT_LIFECYCLE_CONFIG, ...JSON.parse(stored) }
+    return { ...base, ...JSON.parse(stored) }
   } catch {
-    return DEFAULT_LIFECYCLE_CONFIG
+    return base
   }
 }
 
@@ -62,17 +74,15 @@ export function saveLifecycleConfig(config: LifecycleConfig) {
 // ─── Date Helpers ───
 
 function addDays(dateStr: string, days: number): string {
-  const d = new Date(dateStr)
-  d.setDate(d.getDate() + days)
-  return d.toISOString().slice(0, 10)
+  return localDateOffset(days, parseLocalDate(dateStr.slice(0, 10)))
 }
 
 function daysBetween(dateStr1?: string | null, dateStr2?: string | null): number {
   if (!dateStr1 || !dateStr2) return 0
-  const d1 = new Date(dateStr1)
-  const d2 = new Date(dateStr2)
+  const d1 = parseLocalDate(dateStr1.slice(0, 10))
+  const d2 = parseLocalDate(dateStr2.slice(0, 10))
   if (isNaN(d1.getTime()) || isNaN(d2.getTime())) return 0
-  return Math.ceil((d2.getTime() - d1.getTime()) / (1000 * 60 * 60 * 24))
+  return Math.round((d2.getTime() - d1.getTime()) / (1000 * 60 * 60 * 24))
 }
 
 function today(): string {
@@ -143,7 +153,7 @@ export function getEffectiveStatus(
   const config = getLifecycleConfig()
   const daysUntilExpiry = daysBetween(today(), membership.expiry_date)
 
-  if (daysUntilExpiry > 0) return 'active'
+  if (daysUntilExpiry >= 0) return 'active'
   if (daysUntilExpiry >= -config.grace_period_days) return 'grace_period'
   return 'expired'
 }

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { validateTrainingSession } from '@/lib/training/auth-guard'
 import { getTrainerClientRoster, getAdherenceAlerts } from '@/lib/training/trainer-service'
 import { prisma } from '@/lib/prisma'
+import { isPersonalTrainingMembership } from '@/lib/plan-pricing'
+import { toLocalDateStr, parseLocalDate } from '@/lib/dates'
 import type { TrainerClientSummary } from '@/types/training'
 
 export async function GET(req: NextRequest) {
@@ -34,7 +36,7 @@ export async function GET(req: NextRequest) {
           ? {
               OR: [
                 { assignedTrainerId: { not: null } },
-                { memberships: { some: { category: { in: ['personal_training', 'reformer_pilates'] } } } },
+                { memberships: { some: { status: 'active', category: { in: ['personal_training', 'pt', 'premium_pt', 'elite_pt', 'super_elite_pt', 'premium_couple_pt', 'elite_couple_pt'] } } } },
               ],
             }
           : filterTrainerId
@@ -64,13 +66,25 @@ export async function GET(req: NextRequest) {
       dbQueried = true
 
       if (dbMembers.length > 0) {
+        const todayMs = parseLocalDate(toLocalDateStr()).getTime()
+        const realAlerts: any[] = []
         const dbRoster: TrainerClientSummary[] = dbMembers.map((m) => {
-          const ptMs = m.memberships.find(
-            (ms) =>
-              ms.category === 'personal_training' ||
-              (ms.sessionsTotal !== null && ms.sessionsTotal !== undefined && ms.category !== 'reformer_pilates') ||
-              /\bpt\b|personal/i.test(ms.productName || '')
-          )
+          const ptMs = m.memberships.find((ms) => isPersonalTrainingMembership(ms))
+          const totalSess = ptMs?.sessionsTotal ?? 0
+          const consumedSess = ptMs?.sessionsConsumed ?? Math.max(0, totalSess - (ptMs?.sessionsRemaining ?? 0))
+          const adherencePct = totalSess > 0 ? Math.min(100, Math.round((consumedSess / totalSess) * 100)) : 0
+          if (m.lastVisitAt) {
+            const daysSince = Math.floor((todayMs - m.lastVisitAt.getTime()) / 86400000)
+            if (daysSince >= 5) {
+              realAlerts.push({
+                memberId: m.id,
+                memberName: m.name,
+                daysSinceLastSession: daysSince,
+                message: `No visit recorded for ${daysSince} days`,
+                severity: daysSince >= 10 ? 'critical' : 'warning',
+              })
+            }
+          }
           return {
             memberId: m.id,
             memberName: m.name,
@@ -78,13 +92,17 @@ export async function GET(req: NextRequest) {
             phone: m.phone,
             programName: ptMs?.productName || m.memberships[0]?.productName || 'Strength & Conditioning',
             coachingMode: m.assignedTrainerId ? 'TRAINER_LED' : 'SELF_COACHED',
-            weekCurrent: 1,
-            weekTotal: 4,
-            adherencePct: m.attendanceStreak > 0 ? Math.min(98, 60 + m.attendanceStreak * 7) : 45,
+            weekCurrent: 0,
+            weekTotal: 0,
+            adherencePct,
             lastLoggedSessionDate: m.lastVisitAt?.toISOString() || null,
             ptSessionsRemaining: ptMs?.sessionsRemaining ?? 0,
-            ptSessionsTotal: ptMs?.sessionsTotal ?? 0,
-            ptTier: 'premium',
+            ptSessionsTotal: totalSess,
+            ptTier: String(ptMs?.category || 'premium').includes('super_elite')
+              ? 'super_elite'
+              : String(ptMs?.category || 'premium').includes('elite')
+              ? 'elite'
+              : 'premium',
             deviationCount: 0,
             hasUnreadNotes: false,
             pendingFormChecks: 0,
@@ -93,7 +111,7 @@ export async function GET(req: NextRequest) {
 
         return NextResponse.json({
           clients: dbRoster,
-          adherenceAlerts: process.env.NODE_ENV === 'test' ? getAdherenceAlerts(user.id) : [],
+          adherenceAlerts: process.env.NODE_ENV === 'test' ? getAdherenceAlerts(user.id) : realAlerts,
           count: dbRoster.length,
         })
       }

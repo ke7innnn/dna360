@@ -6,7 +6,8 @@ import { Modal } from '@/components/app/ui/modal'
 import { Button } from '@/components/app/ui/button'
 import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from '@/components/app/ui/select'
 import { formatINR, backCalculateGst } from '@/lib/gst'
-import { updateMember } from '@/lib/members'
+import { updateMember, syncMembersFromRemote } from '@/lib/members'
+import { useAuth } from '@/context/AuthContext'
 import { getProducts } from '@/lib/products'
 import { SEEDED_TRAINERS } from '@/lib/trainers'
 import { getNextInvoiceNumber, recordMembershipInvoice } from '@/lib/billing'
@@ -26,6 +27,7 @@ export default function RenewMemberModal({
   onUpdated?: () => void
   onRenewed?: () => void
 }) {
+  const { user } = useAuth()
   const allProducts = React.useMemo(
     () => getProducts({ active: true }),
     []
@@ -96,8 +98,8 @@ export default function RenewMemberModal({
       status: 'active',
       invoice_id: existingInvoice?.id || `inv_rnw_${Date.now()}`,
       invoice_number: invoiceNumber,
-      sales_rep_id: 'usr_fc_01',
-      sales_rep_name: 'Rajesh Poojary',
+      sales_rep_id: user?.id || 'usr_staff',
+      sales_rep_name: user?.name || 'Front Desk',
       sessions_total: parsedSessions,
       sessions_consumed: 0,
       sessions_remaining: parsedSessions,
@@ -136,9 +138,9 @@ export default function RenewMemberModal({
       staff_notes: [
         {
           id: `sn_rnw_${Date.now()}`,
-          authorId: 'usr_fc_01',
-          authorName: 'Rajesh Poojary',
-          authorRole: 'Fitness Consultant',
+          authorId: user?.id || 'usr_staff',
+          authorName: user?.name || 'Front Desk',
+          authorRole: user?.role?.name || 'Staff',
           timestamp: new Date().toISOString(),
           content: `Added/Renewed ${selectedPlan.name}${parsedSessions ? ` (${parsedSessions} sessions)` : ''}. Valid ${activationDate} to ${expiryDate}. Mode: ${chosenMode || paymentMode}${paymentRef ? ` (Ref: ${paymentRef})` : ''}. Invoice: ${newMembership.invoice_number}`,
           type: 'followup',
@@ -184,10 +186,17 @@ export default function RenewMemberModal({
           memberPhone: member.phone,
           memberEmail: member.email || undefined,
           productName: selectedPlan.name,
+          productId: selectedPlan.id,
+          sacCode: selectedPlan.sac_code || '999723',
+          taxRate: selectedPlan.tax_rate || 0.05,
+          discountMinor,
           totalInclusiveMinor: netInclusiveMinor,
           paymentMethod: actualPaymentMethod,
           invoiceNumber,
           paymentReference: paymentRef,
+          salesRepId: user?.id || 'usr_staff',
+          salesRepName: user?.name || 'Front Desk',
+          createdBy: { id: user?.id || 'usr_staff', name: user?.name || 'Front Desk', role: user?.role?.name || 'Staff' },
         })
       }
     } catch (invErr) {
@@ -283,10 +292,17 @@ export default function RenewMemberModal({
             return
           }
 
-          processRenewal(rzpRes.razorpay_payment_id, 'Razorpay Live', {
-            id: pendingInv.id,
-            invoiceNumber: pendingInv.invoiceNumber,
+          // Single-writer: server verify-payment already updated Membership, LTV & Payment in Postgres!
+          await syncMembersFromRemote(true).catch(() => null)
+          window.dispatchEvent(new Event('dna360_invoices_updated'))
+          window.dispatchEvent(new Event('dna360_members_updated'))
+          setLoading(false)
+          toast.success(`Renewal Settled: ${selectedPlan.name}`, {
+            description: `Paid via Razorpay Live · ${formatINR(netInclusiveMinor)} (Ref: ${rzpRes.razorpay_payment_id})`,
           })
+          if (onUpdated) onUpdated()
+          if (onRenewed) onRenewed()
+          onOpenChange(false)
         },
         onDismiss: () => {
           setLoading(false)
@@ -313,7 +329,7 @@ export default function RenewMemberModal({
       <form onSubmit={handleRenewManual} className="space-y-4">
         <div className="space-y-1.5">
           <label className="text-sm font-medium text-[var(--app-text-secondary)]">
-            Select Membership or Session Package (All 43 Official Plans)
+            Select Membership or Session Package ({allProducts.length} Official Plans)
           </label>
           <Select value={selectedPlanId} onValueChange={setSelectedPlanId}>
             <SelectTrigger><SelectValue /></SelectTrigger>

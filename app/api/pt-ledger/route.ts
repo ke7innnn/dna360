@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getServerSession } from '@/lib/server-auth'
 import { toLocalDateStr } from '@/lib/dates'
+import { resolveEffectiveMembershipValueMinor, isPersonalTrainingMembership } from '@/lib/plan-pricing'
 
 export async function GET(req: NextRequest) {
   try {
@@ -23,6 +24,7 @@ export async function GET(req: NextRequest) {
     const url = new URL(req.url)
     let memberId = url.searchParams.get('memberId')
     let trainerId = url.searchParams.get('trainerId')
+    const monthFilter = url.searchParams.get('month')?.trim() || ''
 
     if (isMember) {
       // Members may ONLY view their own PT ledger (IDOR protection)
@@ -49,18 +51,57 @@ export async function GET(req: NextRequest) {
 
     const where: any = {}
     if (memberId) where.memberId = memberId
+    if (monthFilter) where.date = { startsWith: monthFilter }
     if (trainerId) {
       where.trainerId =
         trainerId === 'usr_trainer_01' || trainerId === 'usr_tr_head_01' || trainerId === 'usr_staff_03'
           ? { in: ['usr_trainer_01', 'usr_tr_head_01', 'usr_staff_03'] }
+          : trainerId === 'usr_trainer_02' || trainerId === 'usr_tr_02' || trainerId === 'usr_staff_04'
+          ? { in: ['usr_trainer_02', 'usr_tr_02', 'usr_staff_04'] }
           : trainerId
     }
 
-    const logs = await prisma.pTSessionLog.findMany({
-      where,
-      orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
-      take: 50,
-    })
+    const [logs, pendingCfgRow] = await Promise.all([
+      prisma.pTSessionLog.findMany({
+        where,
+        orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+        take: monthFilter ? 500 : 100,
+      }),
+      prisma.coachNote.findUnique({ where: { id: 'cfg_pending_config' } }).catch(() => null),
+    ])
+
+    let commissionPct = 40
+    let commissionBasis: string | null = null
+    let commissionTrigger: string | null = null
+    if (pendingCfgRow?.body) {
+      try {
+        const parsed = JSON.parse(pendingCfgRow.body)
+        if (typeof parsed.pt_commission_pct === 'number') commissionPct = parsed.pt_commission_pct
+        commissionBasis = parsed.pt_commission_basis || null
+        commissionTrigger = parsed.pt_commission_trigger || null
+      } catch {
+        // ignore invalid config JSON
+      }
+    }
+
+    const uniqueMemberIds = Array.from(new Set(logs.map((l) => l.memberId).filter(Boolean)))
+    const memberMemberships =
+      uniqueMemberIds.length > 0
+        ? await prisma.membership.findMany({
+            where: { memberId: { in: uniqueMemberIds }, status: { not: 'void' } },
+          })
+        : []
+    const memberPtRateMap = new Map<string, number>()
+    for (const mId of uniqueMemberIds) {
+      const mPlans = memberMemberships.filter((ms) => ms.memberId === mId)
+      const ptMs = mPlans.find((ms) => isPersonalTrainingMembership(ms))
+      if (ptMs && ptMs.sessionsTotal && ptMs.sessionsTotal > 0) {
+        const eff = resolveEffectiveMembershipValueMinor(ptMs)
+        memberPtRateMap.set(mId, Math.round(eff.amountMinor / ptMs.sessionsTotal))
+      } else if (ptMs) {
+        memberPtRateMap.set(mId, 169900)
+      }
+    }
 
     // Also fetch PT membership balance if memberId is given (prefer active, fallback to most recent PT pack)
     let ptBalance: {
@@ -120,8 +161,23 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({
-      logs: logs.map(l => ({
+    let grossPtRevenueMinor = 0
+    let accruedCommissionMinor = 0
+    const enrichedLogs = logs.map((l) => {
+      const grossSessionMinor = memberPtRateMap.get(l.memberId) ?? 169900
+      const baseForComm =
+        commissionBasis === 'net_of_gst'
+          ? Math.round((grossSessionMinor * 100) / 105)
+          : grossSessionMinor
+      const earnedMinor =
+        commissionBasis && l.status === 'completed'
+          ? Math.round((baseForComm * commissionPct) / 100)
+          : 0
+      if (l.status === 'completed') {
+        grossPtRevenueMinor += grossSessionMinor
+        accruedCommissionMinor += earnedMinor
+      }
+      return {
         id: l.id,
         memberId: l.memberId,
         memberName: l.memberName,
@@ -133,9 +189,24 @@ export async function GET(req: NextRequest) {
         rating: l.rating,
         clientFeedback: l.clientFeedback,
         status: l.status,
+        sessionValueMinor: grossSessionMinor,
+        commissionEarnedMinor: earnedMinor,
+        basisUsed: commissionBasis || 'not_configured',
         createdAt: l.createdAt.toISOString(),
-      })),
+      }
+    })
+
+    return NextResponse.json({
+      logs: enrichedLogs,
       ptBalance,
+      summary: {
+        sessionsMtd: enrichedLogs.filter((l) => l.status === 'completed').length,
+        grossPtRevenueMinor,
+        accruedCommissionMinor,
+        commissionPct,
+        commissionBasis,
+        commissionTrigger,
+      },
     })
   } catch (err: any) {
     console.error('Error fetching PT ledger:', err)

@@ -511,16 +511,18 @@ export async function POST(req: NextRequest) {
         })
       }
     } catch {
-      // Fallback to seeded cohort ONLY when DB is unavailable
-      matchedMember = SEEDED_MEMBERS.find(
-        (m) =>
-          m.id.toLowerCase() === q ||
-          m.member_code.toLowerCase() === q ||
-          (numericSuffix.length >= 1 &&
-            numericSuffix.length <= 4 &&
-            m.member_code.toLowerCase().endsWith(`-${numericSuffix.padStart(4, '0')}`)) ||
-          m.phone.replace(/\D/g, '').endsWith(numericSuffix && numericSuffix.length >= 10 ? numericSuffix.slice(-10) : '___none___')
-      )
+      // Fallback to seeded cohort ONLY in automated tests
+      if (process.env.NODE_ENV === 'test') {
+        matchedMember = SEEDED_MEMBERS.find(
+          (m) =>
+            m.id.toLowerCase() === q ||
+            m.member_code.toLowerCase() === q ||
+            (numericSuffix.length >= 1 &&
+              numericSuffix.length <= 4 &&
+              m.member_code.toLowerCase().endsWith(`-${numericSuffix.padStart(4, '0')}`)) ||
+            m.phone.replace(/\D/g, '').endsWith(numericSuffix && numericSuffix.length >= 10 ? numericSuffix.slice(-10) : '___none___')
+        )
+      }
     }
 
     if (!matchedMember) {

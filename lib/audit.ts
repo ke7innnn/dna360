@@ -112,7 +112,7 @@ function getStoredLogs(): AuditLogEntry[] {
     return JSON.parse(data)
   } catch (err) {
     console.error('Failed to load audit logs from storage:', err)
-    return SEEDED_AUDIT_LOGS
+    return initialSeeds
   }
 }
 

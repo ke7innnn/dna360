@@ -18,6 +18,8 @@ import { useAuth } from '@/context/AuthContext'
 import { useMemberPortalSync } from '@/hooks/useMemberPortalSync'
 import { getTrainerContactForMember } from '@/lib/trainers'
 import { openExternalUrl } from '@/lib/mobile-links'
+import { isPersonalTrainingMembership } from '@/lib/plan-pricing'
+import { formatINR } from '@/lib/gst'
 import type { PTSessionLog } from '@/types/trainer'
 
 export default function MemberPTLedgerPage() {
@@ -99,13 +101,9 @@ export default function MemberPTLedgerPage() {
     openExternalUrl(`https://wa.me/${digits}?text=${msg}`)
   }
 
-  const ptPlan = profile?.activePlans?.find(
-    (ms) =>
-      ms.category !== 'reformer_pilates' &&
-      (ms.category === 'personal_training' ||
-        ms.category === 'pt' ||
-        (ms.sessionsTotal !== null && (ms.sessionsTotal ?? 0) > 0))
-  )
+  const ptPlan = profile?.activePlans?.find((ms) => isPersonalTrainingMembership(ms))
+  const sessionPack = (profile as any)?.sessionPack || null
+  const memberInvoices: any[] = Array.isArray((profile as any)?.invoices) ? (profile as any).invoices : []
 
   const ptTierTitle =
     ptBalance.productName ||
@@ -351,6 +349,66 @@ export default function MemberPTLedgerPage() {
           </div>
         )}
       </div>
+
+      {/* ─── Active Membership Plan & Payment Receipts ─── */}
+      {profile && (
+        <div className="space-y-3 pt-2">
+          <h3 className="font-ui text-sm font-bold text-white tracking-tight flex items-center gap-1.5">
+            <Calendar className="w-3.5 h-3.5 text-[#38BDF8]" />
+            Active Membership &amp; Receipts
+          </h3>
+
+          <div className="p-4 rounded-[22px] bg-[#0E131F]/90 backdrop-blur-xl border border-white/[0.08] space-y-2.5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] uppercase tracking-wider text-white/50 font-semibold">Current Plan</p>
+                <h4 className="font-ui text-sm font-bold text-white mt-0.5">{profile.planName}</h4>
+              </div>
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                {String(profile.status || 'active').replace('_', ' ')}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-2)] pt-2 border-t border-white/[0.06]">
+              <span>Valid till: <b className="text-white">{profile.expiryDate || '—'}</b></span>
+              {typeof profile.daysRemaining === 'number' && (
+                <span className="text-[#38BDF8] font-semibold">
+                  {profile.daysRemaining >= 0 ? `${profile.daysRemaining} days left` : `Expired ${Math.abs(profile.daysRemaining)}d ago`}
+                </span>
+              )}
+            </div>
+            {sessionPack && (
+              <div className="flex items-center justify-between gap-2 text-xs pt-2 border-t border-white/[0.06]">
+                <span className="text-white/70">{sessionPack.productName}</span>
+                <span className="font-semibold text-purple-300">
+                  {sessionPack.sessionsRemaining} / {sessionPack.sessionsTotal} sessions left
+                </span>
+              </div>
+            )}
+          </div>
+
+          {memberInvoices.length > 0 && (
+            <div className="space-y-2">
+              {memberInvoices.map((inv) => (
+                <div
+                  key={inv.id}
+                  className="p-3.5 rounded-[18px] bg-[#0E131F]/80 border border-white/[0.08] flex items-center justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-white truncate">{inv.invoiceNumber}</p>
+                    <p className="text-[11px] text-[var(--ink-3)] truncate">
+                      {inv.issueDate} · {inv.payments?.[0]?.mode || 'Recorded'}
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <p className="font-bold text-emerald-300 tabular-nums">{formatINR(inv.grandTotalMinor)}</p>
+                    <p className="text-[10px] uppercase text-white/50">{String(inv.status || 'paid').replace('_', ' ')}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }

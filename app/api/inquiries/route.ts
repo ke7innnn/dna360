@@ -121,7 +121,7 @@ export async function POST(req: NextRequest) {
       status: body.status || body.stage || 'new',
       goal: body.goal || body.interestType || body.interest || 'General Fitness',
       interestType: body.interestType || body.goal || body.interest || 'Annual Membership',
-      expectedDealValueMinor: Number(body.expectedDealValueMinor || body.potentialValueMinor || 4350000),
+      expectedDealValueMinor: Number(body.expectedDealValueMinor ?? body.potentialValueMinor ?? 0),
       assignedRepId: body.assignedRepId || body.assignedTo || 'usr_fc_01',
       assignedRepName: body.assignedRepName || body.assignedToName || 'Front Desk',
       assignedTo: body.assignedRepId || body.assignedTo || 'usr_fc_01',

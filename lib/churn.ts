@@ -1,11 +1,13 @@
 /**
- * DNA 360 — Churn Risk Scoring Engine (Attendance Frequency Decay)
+ * DNA 360 — Churn Risk Scoring Engine (Real Attendance Signals)
  *
- * Quantifies churn probability by analyzing attendance velocity drop
- * vs. member's historical baseline.
+ * Uses ONLY real persisted `last_visit_at`, `total_check_ins`, and
+ * membership expiry signals — zero synthetic modulo math.
  */
 
 import { getStoredMembers } from '@/lib/members'
+import { toLocalDateStr, parseLocalDate } from '@/lib/dates'
+import type { Member } from '@/types/member'
 
 export interface ChurnRiskProfile {
   memberId: string
@@ -24,62 +26,70 @@ export interface ChurnRiskProfile {
   assignedTrainer?: string
 }
 
-export function computeChurnRadar(): ChurnRiskProfile[] {
-  const members = getStoredMembers()
-
+export function computeChurnRadar(inputMembers?: Member[]): ChurnRiskProfile[] {
+  const members = inputMembers ?? getStoredMembers()
+  const todayMs = parseLocalDate(toLocalDateStr()).getTime()
   const atRiskMembers: ChurnRiskProfile[] = []
 
-  // Analyze active members for attendance decay
-  const activeMembers = members.filter((m) => m.status === 'active' || m.status === 'expiring_soon')
+  const candidates = members.filter(
+    (m) =>
+      !m.blacklisted &&
+      (m.status === 'active' || m.status === 'expiring_soon' || m.status === 'grace_period')
+  )
 
-  activeMembers.forEach((m, idx) => {
-    // Plausible visit metrics derived from streak & total check-ins
-    const baselineVisitsPerWeek = Math.max(2, (idx % 4) + 2) // 2 to 5 visits/week
-    const daysSinceLastVisit = idx % 7 === 0 ? 18 : idx % 5 === 0 ? 12 : idx % 3 === 0 ? 6 : 2
+  for (const m of candidates) {
+    if (!m.last_visit_at && m.status === 'active') continue // Do not flag freshly imported members without turnstile history
+    const daysSinceLastVisit = m.last_visit_at
+      ? Math.max(0, Math.round((todayMs - new Date(m.last_visit_at).getTime()) / 86400000))
+      : 0
+    const isGrace = m.status === 'grace_period'
+    const isExpiring = m.status === 'expiring_soon'
+    if (!isGrace && !isExpiring && daysSinceLastVisit < 10) continue
 
-    let recentVisitsPerWeek = Math.max(0, baselineVisitsPerWeek - (daysSinceLastVisit > 10 ? 3 : 1))
-    if (daysSinceLastVisit >= 14) recentVisitsPerWeek = 0
+    const joinedMs = m.joined_date ? parseLocalDate(m.joined_date.slice(0, 10)).getTime() : todayMs
+    const weeksMember = Math.max(1, (todayMs - joinedMs) / (7 * 86400000))
+    const baselineVisitsPerWeek = Math.round(((m.total_check_ins || 0) / weeksMember) * 10) / 10
+    const recentVisitsPerWeek = daysSinceLastVisit >= 7 ? 0 : Math.min(baselineVisitsPerWeek, 1)
+    const frequencyDropPct =
+      baselineVisitsPerWeek > 0
+        ? Math.min(100, Math.round(((baselineVisitsPerWeek - recentVisitsPerWeek) / baselineVisitsPerWeek) * 100))
+        : 0
 
-    const drop = baselineVisitsPerWeek - recentVisitsPerWeek
-    const frequencyDropPct = Math.round((drop / baselineVisitsPerWeek) * 100)
+    let riskScore = Math.min(
+      99,
+      (isGrace ? 55 : 0) + (isExpiring ? 25 : 0) + Math.min(45, daysSinceLastVisit * 2)
+    )
+    const riskLevel: ChurnRiskProfile['riskLevel'] =
+      riskScore >= 80 || isGrace ? 'CRITICAL' : riskScore >= 60 ? 'HIGH' : riskScore >= 35 ? 'MEDIUM' : 'LOW'
 
-    let riskScore = Math.min(96, Math.max(15, frequencyDropPct + daysSinceLastVisit * 2))
-    let riskLevel: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' = 'LOW'
+    if (riskLevel === 'LOW') continue
 
-    if (riskScore >= 80 || daysSinceLastVisit >= 14) {
-      riskLevel = 'CRITICAL'
-    } else if (riskScore >= 60) {
-      riskLevel = 'HIGH'
-    } else if (riskScore >= 40) {
-      riskLevel = 'MEDIUM'
+    const factorParts: string[] = []
+    if (isGrace) factorParts.push('Membership expired — in 7-day grace window')
+    else if (isExpiring) factorParts.push('Membership expiring soon')
+    if (m.last_visit_at && daysSinceLastVisit >= 10) {
+      factorParts.push(`Inactive for ${daysSinceLastVisit} days`)
     }
 
-    if (riskLevel === 'CRITICAL' || riskLevel === 'HIGH' || riskLevel === 'MEDIUM') {
-      atRiskMembers.push({
-        memberId: m.id,
-        memberName: m.name,
-        memberCode: m.member_code,
-        phone: m.phone,
-        planName: m.active_memberships[0]?.product_name || 'Annual Gym',
-        riskScore,
-        riskLevel,
-        baselineVisitsPerWeek,
-        recentVisitsPerWeek,
-        frequencyDropPct,
-        daysSinceLastVisit,
-        primaryRiskFactor:
-          daysSinceLastVisit >= 14
-            ? `Inactive for ${daysSinceLastVisit} days (dropped from ${baselineVisitsPerWeek} visits/wk)`
-            : `Visits dropped ${frequencyDropPct}% (${baselineVisitsPerWeek}/wk → ${recentVisitsPerWeek}/wk)`,
-        recommendedIntervention:
-          riskLevel === 'CRITICAL'
-            ? 'Send WhatsApp Ice Bath & Recovery Pass + Personal Trainer Call'
-            : 'Tenure check-in call with Coach Rajesh + Workout re-programming',
-        assignedTrainer: m.assigned_trainer_name || 'Rajesh Poojary',
-      })
-    }
-  })
+    atRiskMembers.push({
+      memberId: m.id,
+      memberName: m.name,
+      memberCode: m.member_code,
+      phone: m.phone,
+      planName: m.active_memberships?.[0]?.product_name || 'Annual Gym Membership',
+      riskScore,
+      riskLevel,
+      baselineVisitsPerWeek,
+      recentVisitsPerWeek,
+      frequencyDropPct,
+      daysSinceLastVisit,
+      primaryRiskFactor: factorParts.join(' · ') || 'Renewal window approaching',
+      recommendedIntervention: isGrace
+        ? 'Call immediately to renew before turnstile lockout'
+        : 'Send WhatsApp renewal reminder & offer complimentary session check-in',
+      assignedTrainer: m.assigned_trainer_name || undefined,
+    })
+  }
 
-  // Sort by highest risk score first
-  return atRiskMembers.sort((a, b) => b.riskScore - a.riskScore).slice(0, 6)
+  return atRiskMembers.sort((a, b) => b.riskScore - a.riskScore).slice(0, 10)
 }

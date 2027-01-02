@@ -107,16 +107,22 @@ export default function ClassesPage() {
       const d = new Date(now)
       d.setDate(now.getDate() + mondayOffset + c.offset)
       const dateTag = d.toLocaleDateString('en-US', { day: 'numeric', month: 'short' })
-      return { ...c, dateTag }
+      const isoDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      return { ...c, dateTag, isoDate }
     })
   }, [])
 
   // Filter sessions based on all criteria
   const filteredSessions = useMemo(() => {
     return sessions.filter((session) => {
-      // Day filter (only when in day view mode)
-      if (viewMode === 'day' && session.dayOfWeek !== selectedDayIndex) {
-        return false
+      // Day filter: match EXACT isoDate for the selected day in the current week (prevents 2x duplication!)
+      if (viewMode === 'day') {
+        const targetDay = weekDays.find((wd) => wd.dayIndex === selectedDayIndex)
+        if (targetDay && session.date) {
+          if (session.date !== targetDay.isoDate) return false
+        } else if (session.dayOfWeek !== selectedDayIndex) {
+          return false
+        }
       }
 
       // Time of day filter
@@ -162,10 +168,19 @@ export default function ClassesPage() {
 
   // High-level timetable KPIs
   const totalWeeklySlots = sessions.length
-  const totalBooked = sessions.reduce((sum, s) => sum + (s.bookedCount || s.bookings?.length || 0), 0)
-  const totalCapacity = sessions.reduce((sum, s) => sum + (s.capacity || 10), 0)
+  const weekIsoDates = useMemo(() => new Set(weekDays.map((d) => d.isoDate)), [weekDays])
+  const currentWeekSessions = useMemo(
+    () => sessions.filter((s) => !s.date || weekIsoDates.has(s.date)),
+    [sessions, weekIsoDates]
+  )
+  const totalBooked = currentWeekSessions.reduce((sum, s) => sum + (s.bookedCount || s.bookings?.length || 0), 0)
+  const totalCapacity = currentWeekSessions.reduce((sum, s) => sum + (s.capacity || 10), 0)
   const avgOccupancy = totalCapacity > 0 ? Math.round((totalBooked / totalCapacity) * 100) : 0
-  const activeStudioCount = new Set(sessions.map((s) => s.studioName).filter(Boolean)).size || studios.length
+  const occupancyLabel =
+    avgOccupancy === 0 ? 'No bookings yet' : avgOccupancy < 40 ? 'Low' : avgOccupancy <= 85 ? 'Optimal' : 'High Demand'
+  const occupancyColor =
+    avgOccupancy === 0 ? 'text-[var(--muted)]' : avgOccupancy < 40 ? 'text-[var(--amber)]' : avgOccupancy <= 85 ? 'text-[var(--green)]' : 'text-[#38BDF8]'
+  const activeStudioCount = new Set(currentWeekSessions.map((s) => s.studioName).filter(Boolean)).size || studios.length
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto select-none">
@@ -196,7 +211,7 @@ export default function ClassesPage() {
           </span>
           <div className="flex items-baseline gap-2 mt-1">
             <span className="font-display text-2xl sm:text-3xl font-semibold text-[var(--ink)] tabular-nums">
-              {totalWeeklySlots}
+              {currentWeekSessions.length}
             </span>
             <span className="font-ui text-xs text-[var(--muted)]">Scheduled</span>
           </div>
@@ -207,10 +222,10 @@ export default function ClassesPage() {
             Avg Occupancy
           </span>
           <div className="flex items-baseline gap-2 mt-1">
-            <span className="font-display text-2xl sm:text-3xl font-semibold text-[var(--green)] tabular-nums">
+            <span className={`font-display text-2xl sm:text-3xl font-semibold tabular-nums ${occupancyColor}`}>
               {avgOccupancy}%
             </span>
-            <span className="font-ui text-xs text-[var(--green)] font-medium">Optimal</span>
+            <span className={`font-ui text-xs font-medium ${occupancyColor}`}>{occupancyLabel}</span>
           </div>
         </div>
 
@@ -596,7 +611,9 @@ export default function ClassesPage() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             {weekDays.map((day) => {
-              const daySessions = sessions.filter((s) => s.dayOfWeek === day.dayIndex)
+              const daySessions = currentWeekSessions.filter((s) =>
+                s.date ? s.date === day.isoDate : s.dayOfWeek === day.dayIndex
+              )
 
               return (
                 <Card key={day.dayIndex} className="p-4 flex flex-col space-y-3 min-h-[380px]">

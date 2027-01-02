@@ -8,6 +8,8 @@ import type { RoleName } from '@/types'
 import { useAuth } from '@/context/AuthContext'
 import { usePathname } from 'next/navigation'
 import { syncMembersFromRemote } from '@/lib/members'
+import { syncSettingsFromRemote } from '@/lib/settings'
+import { requireCapability } from '@/lib/auth-client'
 
 function AppShellInner({
   children,
@@ -32,7 +34,14 @@ function AppShellInner({
 
   useEffect(() => {
     if (isStaffUser && !isAuthRoute && !isMemberRoute) {
-      syncMembersFromRemote().catch(() => {})
+      syncSettingsFromRemote().catch(() => {})
+      if (
+        user &&
+        (requireCapability(user, 'members.view.all') ||
+          requireCapability(user, 'checkin.operate'))
+      ) {
+        syncMembersFromRemote().catch(() => {})
+      }
     }
   }, [user?.id, isStaffUser, isAuthRoute, isMemberRoute])
 

@@ -13,6 +13,9 @@ import { getStoredMembers } from '@/lib/members'
 import { getStoredInvoices } from '@/lib/billing'
 import { getStoredPosSales } from '@/lib/frontdesk'
 import { getLiveOccupancy } from '@/lib/attendance'
+import { toLocalDateStr, parseLocalDate } from '@/lib/dates'
+import { isPersonalTrainingMembership } from '@/lib/plan-pricing'
+import type { Member } from '@/types/member'
 
 const CHURN_CONTACTED_KEY = 'dna360_churn_contacted_v2'
 
@@ -108,9 +111,9 @@ export function getBranchPerformance(): BranchPerformance[] {
   ]
 }
 
-/** Revenue mix computed from real invoice line items + un-invoiced POS retail sales issued this month. */
+/** Revenue mix computed from real invoice line items + un-invoiced POS retail sales issued this month (IST). */
 export function getRevenueMix(): RevenueStreamMix {
-  const monthPrefix = new Date().toISOString().slice(0, 7)
+  const monthPrefix = toLocalDateStr().slice(0, 7)
   let membership = 0
   let pt = 0
   let lockers = 0
@@ -125,7 +128,7 @@ export function getRevenueMix(): RevenueStreamMix {
       const d = (item.description || '').toLowerCase()
       const amt = item.totalMinor || 0
       if (isPosInvoice || item.sacCode === '21069099') retail += amt
-      else if (d.includes('personal training') || /\bpt\b/.test(d)) pt += amt
+      else if (isPersonalTrainingMembership({ productName: d })) pt += amt
       else if (d.includes('locker')) lockers += amt
       else membership += amt
     }
@@ -133,7 +136,7 @@ export function getRevenueMix(): RevenueStreamMix {
   retail += getStoredPosSales()
     .filter(
       (s) =>
-        String(s.timestamp).startsWith(monthPrefix) &&
+        toLocalDateStr(new Date(s.timestamp)).startsWith(monthPrefix) &&
         (!s.receiptNumber || !invoiceNumbers.has(s.receiptNumber))
     )
     .reduce((acc, s) => acc + (s.totalMinor || 0), 0)
@@ -142,24 +145,51 @@ export function getRevenueMix(): RevenueStreamMix {
   return { membershipPct: pct(membership), ptPct: pct(pt), retailPct: pct(retail), lockersPct: pct(lockers) }
 }
 
-/** Cohort retention computed from real member join dates (only elapsed horizons are filled). */
-export function getCohortData(): CohortRetentionData[] {
-  const members = getStoredMembers()
-  const now = new Date()
+/**
+ * Cohort retention computed from real member join dates & membership expiry intervals.
+ * Defaults to 6 months for backward compatibility; pass `months = 12` for full 12-month view.
+ */
+export function getCohortData(inputMembers?: Member[], months = 6): CohortRetentionData[] {
+  const members = inputMembers ?? getStoredMembers()
+  const todayStr = toLocalDateStr()
+  const [curY, curM] = todayStr.slice(0, 7).split('-').map(Number)
   const rows: CohortRetentionData[] = []
-  for (let back = 5; back >= 0; back--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - back, 1)
-    const prefix = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+
+  const retainedAtHorizon = (cohort: Member[], startY: number, startM: number, offsetMonths: number): number | null => {
+    const target = new Date(startY, startM - 1 + offsetMonths, 1)
+    const targetYm = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}`
+    const currentYm = `${curY}-${String(curM).padStart(2, '0')}`
+    if (targetYm >= currentYm) return null
+    if (cohort.length === 0) return null
+    const endOfTarget = new Date(target.getFullYear(), target.getMonth() + 1, 0)
+    const endStr = `${endOfTarget.getFullYear()}-${String(endOfTarget.getMonth() + 1).padStart(2, '0')}-${String(endOfTarget.getDate()).padStart(2, '0')}`
+
+    const kept = cohort.filter((m) => {
+      if (m.blacklisted || m.status === 'blacklisted') return false
+      const allMs = [...(m.active_memberships || []), ...(m.past_memberships || [])].filter(
+        (ms) => String(ms.status || '').toLowerCase() !== 'void' && Boolean(ms.expiry_date)
+      )
+      if (allMs.length === 0) {
+        return m.status === 'active' || m.status === 'expiring_soon'
+      }
+      return allMs.some((ms) => String(ms.expiry_date || '').slice(0, 10) >= endStr)
+    }).length
+    return Math.round((kept / cohort.length) * 100)
+  }
+
+  for (let back = months - 1; back >= 0; back--) {
+    const d = new Date(curY, curM - 1 - back, 1)
+    const y = d.getFullYear()
+    const mNum = d.getMonth() + 1
+    const prefix = `${y}-${String(mNum).padStart(2, '0')}`
     const cohort = members.filter((m) => String(m.joined_date || '').startsWith(prefix))
-    const retained = cohort.filter((m) => m.status !== 'inactive' && m.status !== 'blacklisted').length
-    const pct = cohort.length > 0 ? Math.round((retained / cohort.length) * 100) : (null as any)
     rows.push({
-      cohort: d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+      cohort: parseLocalDate(`${prefix}-01`).toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
       size: cohort.length,
-      month1: back >= 1 ? pct : (null as any),
-      month3: back >= 3 ? pct : (null as any),
-      month6: back >= 6 ? pct : (null as any),
-      month12: null as any,
+      month1: retainedAtHorizon(cohort, y, mNum, 1) as any,
+      month3: retainedAtHorizon(cohort, y, mNum, 3) as any,
+      month6: retainedAtHorizon(cohort, y, mNum, 6) as any,
+      month12: retainedAtHorizon(cohort, y, mNum, 12) as any,
     })
   }
   return rows
@@ -167,7 +197,7 @@ export function getCohortData(): CohortRetentionData[] {
 
 export function getGstTaxReport(): GstSummaryReport {
   const metrics = getSystemMetrics()
-  const monthPrefix = new Date().toISOString().slice(0, 7)
+  const monthPrefix = toLocalDateStr().slice(0, 7)
   const invoiceCount = getStoredInvoices().filter(
     (inv) => inv.status !== 'void' && String(inv.issueDate).startsWith(monthPrefix)
   ).length

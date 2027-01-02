@@ -27,6 +27,11 @@ import { getStoredInvoices } from '@/lib/billing'
 import { getStoredPosSales } from '@/lib/frontdesk'
 import { getRevenueMix } from '@/lib/analytics'
 import { formatINR } from '@/lib/gst'
+import { toLocalDateStr, localDateOffset, parseLocalDate } from '@/lib/dates'
+import {
+  resolveEffectiveMembershipValueMinor,
+  isPersonalTrainingMembership,
+} from '@/lib/plan-pricing'
 import { PRODUCTION_STAFF_COUNT } from '@/lib/auth-client'
 import { logAuditEvent } from '@/lib/audit'
 import { toast } from '@/components/app/ui/toast'
@@ -39,12 +44,16 @@ export default function FloorOverviewPage() {
   const [liveClassFillRate, setLiveClassFillRate] = useState(0)
   const [remoteMembers, setRemoteMembers] = useState<any[]>([])
   const [remoteInvoices, setRemoteInvoices] = useState<any[]>([])
+  const [liveRevenue, setLiveRevenue] = useState<any | null>(null)
+  const [ptDatesSet, setPtDatesSet] = useState<Set<string>>(() => new Set())
   const [refreshTick, setRefreshTick] = useState(0)
 
   const syncOverviewRemote = React.useCallback(() => {
     setMetrics(getSystemMetrics())
     setRefreshTick((t) => t + 1)
-    syncAccessLogsFromRemote().catch(() => {})
+    syncAccessLogsFromRemote()
+      .then(() => setRefreshTick((t) => t + 1))
+      .catch(() => {})
 
     fetch('/api/members?limit=2000')
       .then((res) => (res.ok ? res.json() : null))
@@ -62,7 +71,17 @@ export default function FloorOverviewPage() {
         .catch(() => {})
     }
 
-    fetch('/api/classes')
+    if (canRevenue) {
+      fetch('/api/revenue', { cache: 'no-store' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data && typeof data.collectionsMinor === 'number') setLiveRevenue(data)
+        })
+        .catch(() => {})
+    }
+
+    const todayIst = toLocalDateStr()
+    fetch(`/api/classes?startDate=${todayIst}&endDate=${todayIst}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data?.sessions && Array.isArray(data.sessions) && data.sessions.length > 0) {
@@ -71,16 +90,25 @@ export default function FloorOverviewPage() {
           if (totalCap > 0) {
             setLiveClassFillRate(Math.min(100, Math.round((totalBooked / totalCap) * 100)))
           }
+        } else {
+          setLiveClassFillRate(0)
         }
       })
       .catch(() => {})
 
-    fetch('/api/pt-ledger')
+    fetch(`/api/pt-ledger?month=${todayIst.slice(0, 7)}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data?.logs && Array.isArray(data.logs)) {
-          const todayStr = new Date().toISOString().slice(0, 10)
-          const todayDone = data.logs.filter((l: any) => String(l.date || l.sessionDate || l.trialDate || l.createdAt || '').startsWith(todayStr)).length
+          const dates = new Set<string>()
+          let todayDone = 0
+          for (const l of data.logs) {
+            const raw = String(l.date || l.sessionDate || l.trialDate || l.createdAt || '')
+            const dStr = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : raw ? toLocalDateStr(new Date(raw)) : ''
+            if (dStr) dates.add(dStr)
+            if (dStr === todayIst) todayDone++
+          }
+          setPtDatesSet(dates)
           setLivePtDoneToday(todayDone)
         }
       })
@@ -92,7 +120,7 @@ export default function FloorOverviewPage() {
   }, [syncOverviewRemote])
 
   useRealtimeSync({
-    tables: ['Member', 'Membership', 'Invoice', 'Payment', 'PTSessionLog', 'ClassBooking', 'AccessLog'],
+    tables: ['Member', 'Membership', 'Invoice', 'Payment', 'PTSessionLog', 'ClassBooking', 'CoachNote'],
     onSync: syncOverviewRemote,
     localEvents: [
       'dna360_members_updated',
@@ -104,123 +132,162 @@ export default function FloorOverviewPage() {
     channelKey: 'admin_overview',
   })
 
-  // Live computed operational & financial figures (zero dummy values)
+  const [selectedPeriod, setSelectedPeriod] = useState('This month')
+
+  // Live computed operational & financial figures (100% IST, zero dummy fallbacks)
   const liveOverviewStats = React.useMemo(() => {
-    const todayStr = new Date().toISOString().slice(0, 10)
+    const todayStr = toLocalDateStr()
+    const monthPrefix = todayStr.slice(0, 7)
+    const weekStartStr = localDateOffset(-6)
     const members = remoteMembers.length > 0 ? remoteMembers : getStoredMembers()
     const logs = getAccessLogs()
     const invoices = remoteInvoices.length > 0 ? remoteInvoices : getStoredInvoices()
     const posSales = getStoredPosSales()
-    const revMix = getRevenueMix()
+    const localRevMix = getRevenueMix()
+
+    // Authoritative Member Counts (computed directly from live remoteMembers when available!)
+    const totalMembersCount = members.length
+    const activeOnlyCount = members.filter((m) => m.status === 'active').length
+    const expiringOnlyCount = members.filter((m) => m.status === 'expiring_soon').length
+    const validMembersCount = activeOnlyCount + expiringOnlyCount
 
     // 1. Birthdays today (exact DOB month & day match)
     const todayBirthdays = getTodaysBirthdays(members)
 
-    // 2. Today's Collection (POS sales create TaxInvoices directly, so do not double-count invoices + POS)
-    const todaysInvoices = invoices.filter((inv) => inv.issueDate === todayStr && inv.status !== 'void')
-    const todaysInvoicePaidMinor = todaysInvoices.reduce((acc, inv) => acc + (inv.paidAmountMinor || 0), 0)
-    const todaysPosMinor = posSales
-      .filter((s) => s.timestamp.startsWith(todayStr))
+    // 2. Period Collection (Invoice paid + un-invoiced POS sales, respects selectedPeriod!)
+    const inPeriod = (dateStr: string) => {
+      if (selectedPeriod === 'Today') return dateStr === todayStr
+      if (selectedPeriod === 'This week') return dateStr >= weekStartStr && dateStr <= todayStr
+      return dateStr.startsWith(monthPrefix)
+    }
+    const invoiceNumbers = new Set(invoices.map((inv) => inv.invoiceNumber).filter(Boolean))
+    const periodInvoices = invoices.filter((inv) => inv.status !== 'void' && inPeriod(String(inv.issueDate || '')))
+    const periodInvoicePaidMinor = periodInvoices.reduce((acc, inv) => acc + Number(inv.paidAmountMinor || 0), 0)
+    const periodPosMinor = posSales
+      .filter((s) => inPeriod(toLocalDateStr(new Date(s.timestamp))) && (!s.receiptNumber || !invoiceNumbers.has(s.receiptNumber)))
       .reduce((acc, s) => acc + (s.totalMinor || 0), 0)
-    const todayCollectionMinor = todaysInvoicePaidMinor > 0 ? todaysInvoicePaidMinor : todaysPosMinor
+    const todayCollectionMinor = periodInvoicePaidMinor + periodPosMinor
+    const todaysInvoicePaidMinor = periodInvoicePaidMinor
+    const todaysPosMinor = periodPosMinor
 
-    // 3. Upcoming Renewals (Expiring Soon + Grace Period members)
+    // 3. Upcoming Renewals (Expiring Soon + Grace Period members — canonical tariff when amount_paid is 0!)
     const upcomingRenewalMembers = members.filter(
       (m) => m.status === 'expiring_soon' || m.status === 'grace_period'
     )
-    const upcomingRenewalsMinor = upcomingRenewalMembers.reduce(
-      (acc, m) => acc + (m.active_memberships?.[0]?.amount_paid || 0),
-      0
-    )
+    const upcomingRenewalsMinor = upcomingRenewalMembers.reduce((acc, m) => {
+      const ms = m.active_memberships?.[0]
+      return acc + (ms ? resolveEffectiveMembershipValueMinor(ms).amountMinor : 0)
+    }, 0)
 
     // 4. Expiring Today (exact expiry_date === todayStr)
     const expiringTodayMembers = members.filter(
       (m) => m.active_memberships?.[0]?.expiry_date === todayStr
     )
-    const expiringTodayMinor = expiringTodayMembers.reduce(
-      (acc, m) => acc + (m.active_memberships?.[0]?.amount_paid || 0),
-      0
-    )
+    const expiringTodayMinor = expiringTodayMembers.reduce((acc, m) => {
+      const ms = m.active_memberships?.[0]
+      return acc + (ms ? resolveEffectiveMembershipValueMinor(ms).amountMinor : 0)
+    }, 0)
 
-    // 5. Door Access / Check-ins Today (Granted vs Denied)
-    const todaysLogs = logs.filter((l) => l.timestamp.startsWith(todayStr))
+    // 5. Door Access / Check-ins Today (IST, excluding exit check-outs)
+    const todaysLogs = logs.filter((l) => toLocalDateStr(new Date(l.timestamp)) === todayStr)
     const grantedTodayCount = todaysLogs.filter(
-      (l) => l.decision === 'GRANTED' || l.decision === 'GRANTED_GRACE_PERIOD' || l.decision === 'MANUAL_OVERRIDE'
+      (l) =>
+        !String(l.reason || '').toLowerCase().includes('exit check-out') &&
+        (l.decision === 'GRANTED' || l.decision === 'GRANTED_GRACE_PERIOD' || l.decision === 'MANUAL_OVERRIDE')
     ).length
     const deniedTodayCount = todaysLogs.filter((l) => l.decision.startsWith('DENIED')).length
 
     // 6. Needs Attention counts
-    const nowMs = Date.now()
-    const sevenDaysFromNowStr = new Date(nowMs + 7 * 86400000).toISOString().slice(0, 10)
+    const sevenDaysFromNowStr = localDateOffset(7)
     const expiringThisWeekCount = members.filter((m) => {
       const exp = m.active_memberships?.[0]?.expiry_date
       return exp && exp >= todayStr && exp <= sevenDaysFromNowStr
     }).length
 
     const graceMembers = members.filter((m) => m.status === 'grace_period')
-    const unpaidInvoices = invoices.filter((inv) => inv.dueAmountMinor > 0 && inv.status !== 'void')
+    const unpaidInvoices = invoices.filter((inv) => Number(inv.dueAmountMinor || 0) > 0 && inv.status !== 'void')
     const unpaidCount = unpaidInvoices.length + graceMembers.length
     const unpaidAmountMinor =
-      unpaidInvoices.reduce((acc, inv) => acc + inv.dueAmountMinor, 0) +
-      graceMembers.reduce((acc, m) => acc + (m.active_memberships?.[0]?.amount_paid || 0), 0)
+      unpaidInvoices.reduce((acc, inv) => acc + Number(inv.dueAmountMinor || 0), 0) +
+      graceMembers.reduce((acc, m) => {
+        const ms = m.active_memberships?.[0]
+        return acc + (ms ? resolveEffectiveMembershipValueMinor(ms).amountMinor : 0)
+      }, 0)
 
-    const fourteenDaysAgoMs = nowMs - 14 * 86400000
+    const todayMs = parseLocalDate(todayStr).getTime()
+    const fourteenDaysAgoMs = todayMs - 14 * 86400000
+    const doorLaunchMs = parseLocalDate('2026-12-30').getTime()
     const noCheckin14DaysCount = members.filter((m) => {
       if (m.status !== 'active') return false
-      if (!m.last_visit_at) return true
+      if (!m.last_visit_at) {
+        // Do not flood Needs Attention with 581 newly imported members before first 14 days post-cutover
+        return todayMs - doorLaunchMs >= 14 * 86400000
+      }
       return new Date(m.last_visit_at).getTime() < fourteenDaysAgoMs
     }).length
 
-    const membershipRevMinor = Math.round((metrics.collectionsMtdMinor * revMix.membershipPct) / 100)
-    const ptRevMinor = Math.round((metrics.collectionsMtdMinor * revMix.ptPct) / 100)
+    // Revenue Mix: prefer authoritative /api/revenue mix (MTD invoices or Active Membership Book)
+    const apiMix = liveRevenue?.portfolio?.revenueMix
+    const revenueMixSource: 'invoices' | 'portfolio' = apiMix?.source || 'invoices'
+    const membershipRevMinor = apiMix ? apiMix.membershipMinor : Math.round((metrics.collectionsMtdMinor * localRevMix.membershipPct) / 100)
+    const ptRevMinor = apiMix ? apiMix.ptMinor : Math.round((metrics.collectionsMtdMinor * localRevMix.ptPct) / 100)
+    const membershipPct = apiMix ? apiMix.membershipPct : localRevMix.membershipPct
+    const ptPct = apiMix ? apiMix.ptPct : localRevMix.ptPct
+    const activePortfolioValueMinor = liveRevenue?.portfolio?.activePortfolioValueMinor || 0
+    const mrrMinor = liveRevenue?.portfolio?.mrrMinor || 0
 
+    // Real PT clients only (exclude Fitzone, Pilates, Spinning, Massage!)
     const activePtClientsCount = members.filter((m) =>
-      m.active_memberships?.some(
-        (ms: any) =>
-          ms.product_category === 'personal_training' ||
-          (ms.sessions_total && ms.sessions_total > 0 && (ms.sessions_remaining ?? 0) > 0)
-      )
+      m.active_memberships?.some((ms: any) => isPersonalTrainingMembership(ms))
     ).length
 
-    // 7. Real activity analytics from door logs (month calendar, weekly bars, peak hour)
+    // 7. Real activity analytics from door logs (IST month calendar, weekly bars, peak hour)
     const granted = logs.filter(
-      (l) => l.decision === 'GRANTED' || l.decision === 'GRANTED_GRACE_PERIOD' || l.decision === 'MANUAL_OVERRIDE'
+      (l) =>
+        !String(l.reason || '').toLowerCase().includes('exit check-out') &&
+        (l.decision === 'GRANTED' || l.decision === 'GRANTED_GRACE_PERIOD' || l.decision === 'MANUAL_OVERRIDE')
     )
-    const monthPrefix = todayStr.slice(0, 7)
-    const checkinDates = new Set(granted.map((l) => l.timestamp.slice(0, 10)).filter((d) => d.startsWith(monthPrefix)))
+    const checkinDates = new Set(
+      granted.map((l) => toLocalDateStr(new Date(l.timestamp))).filter((d) => d.startsWith(monthPrefix))
+    )
     const hourBuckets: Record<number, number> = {}
     const dowBuckets: Record<number, number> = {}
     const perDay: Record<string, number> = {}
     for (const l of granted) {
       const dt = new Date(l.timestamp)
-      hourBuckets[dt.getHours()] = (hourBuckets[dt.getHours()] || 0) + 1
-      dowBuckets[dt.getDay()] = (dowBuckets[dt.getDay()] || 0) + 1
-      const k = l.timestamp.slice(0, 10)
+      const istHour = new Date(dt.getTime() + 330 * 60 * 1000).getUTCHours()
+      const istDow = new Date(dt.getTime() + 330 * 60 * 1000).getUTCDay()
+      hourBuckets[istHour] = (hourBuckets[istHour] || 0) + 1
+      dowBuckets[istDow] = (dowBuckets[istDow] || 0) + 1
+      const k = toLocalDateStr(dt)
       perDay[k] = (perDay[k] || 0) + 1
     }
     const topHourEntry = Object.entries(hourBuckets).sort((a, b) => b[1] - a[1])[0]
     const topDowEntry = Object.entries(dowBuckets).sort((a, b) => b[1] - a[1])[0]
     const fmtHour = (h: number) => {
-      const ap = h >= 12 ? 'pm' : 'am'
-      const hh = h % 12 === 0 ? 12 : h % 12
-      return hh + '-' + (((h + 1) % 12) === 0 ? 12 : (h + 1) % 12) + ' ' + ap
+      const next = (h + 1) % 24
+      const fmt = (hr: number) => `${hr % 12 === 0 ? 12 : hr % 12}${hr >= 12 ? 'pm' : 'am'}`
+      return `${fmt(h)}–${fmt(next)}`
     }
     const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
     const activeDays = Object.keys(perDay).length
     const avgDaily = activeDays > 0 ? Math.round(granted.length / activeDays) : 0
-    // Mon..Sun counts for this week and last week
-    const jsToday = new Date()
-    const mondayOffset = (jsToday.getDay() + 6) % 7
+    const jsToday = parseLocalDate(todayStr)
+    const istDay = new Date(jsToday.getTime() + 330 * 60 * 1000).getUTCDay()
+    const mondayOffset = (istDay + 6) % 7
     const weekCounts = (weeksBack: number) =>
       [0, 1, 2, 3, 4, 5, 6].map((i) => {
-        const d = new Date(jsToday.getFullYear(), jsToday.getMonth(), jsToday.getDate() - mondayOffset - weeksBack * 7 + i)
-        const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
+        const key = localDateOffset(-mondayOffset - weeksBack * 7 + i)
         return perDay[key] || 0
       })
     const thisWeek = weekCounts(0)
     const lastWeek = weekCounts(1)
 
     return {
+      totalMembersCount,
+      activeOnlyCount,
+      expiringOnlyCount,
+      validMembersCount,
       checkinDates,
       peakHourLabel: topHourEntry ? fmtHour(Number(topHourEntry[0])) : '—',
       busiestDayLabel: topDowEntry ? dayNames[Number(topDowEntry[0])] : '—',
@@ -242,13 +309,16 @@ export default function FloorOverviewPage() {
       unpaidAmountMinor,
       noCheckin14DaysCount,
       membershipRevMinor,
-      membershipPct: revMix.membershipPct,
+      membershipPct,
       ptRevMinor,
-      ptPct: revMix.ptPct,
+      ptPct,
+      revenueMixSource,
+      activePortfolioValueMinor,
+      mrrMinor,
       activePtClientsCount,
       staffCount: PRODUCTION_STAFF_COUNT,
     }
-  }, [metrics, refreshTick, remoteMembers, remoteInvoices])
+  }, [metrics, refreshTick, remoteMembers, remoteInvoices, liveRevenue, selectedPeriod])
 
   const attentionTotal =
     liveOverviewStats.expiringThisWeekCount +
@@ -265,7 +335,6 @@ export default function FloorOverviewPage() {
   }, [isMember, router])
 
   const [onboardingOpen, setOnboardingOpen] = useState(false)
-  const [selectedPeriod, setSelectedPeriod] = useState('This month')
   const [currentTime, setCurrentTime] = useState('')
   
   // Modals for new requirements
@@ -324,7 +393,7 @@ export default function FloorOverviewPage() {
         day: d,
         isToday,
         hasCheckin: liveOverviewStats.checkinDates.has(dateKey),
-        hasPT: false,
+        hasPT: ptDatesSet.has(dateKey),
       })
     }
 
@@ -340,7 +409,7 @@ export default function FloorOverviewPage() {
     }
 
     return days
-  }, [liveOverviewStats])
+  }, [liveOverviewStats, ptDatesSet])
 
   // Weekly bar comparison: This week vs Last week
   const weekMax = Math.max(1, ...liveOverviewStats.thisWeek, ...liveOverviewStats.lastWeek)
@@ -421,10 +490,10 @@ export default function FloorOverviewPage() {
 
       {/* ─── 6 Stat Executive Financial & Operational Strip ─── */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-        {/* Stat 1: Today's Collection */}
+        {/* Stat 1: Period Collection */}
         <div className="p-3.5 rounded-xl bg-[var(--surface)] border border-[var(--line)] space-y-1">
           <p className="eyebrow text-[9px] text-emerald-400 tracking-wider font-data uppercase font-bold">
-            TODAY&apos;S COLLECTION
+            {selectedPeriod.toUpperCase()} COLLECTION
           </p>
           <p className="v text-2xl font-bold text-white font-data tabular-nums">
             {canRevenue ? formatINR(liveOverviewStats.todayCollectionMinor) : '••••••'}
@@ -434,10 +503,10 @@ export default function FloorOverviewPage() {
           </p>
         </div>
 
-        {/* Stat 2: Monthly Upcoming Renewal Collection Amount */}
+        {/* Stat 2: Upcoming Renewal Collection (30d + Grace) */}
         <div className="p-3.5 rounded-xl bg-[var(--surface)] border border-[var(--line)] space-y-1">
           <p className="eyebrow text-[9px] text-[#38BDF8] tracking-wider font-data uppercase font-bold">
-            UPCOMING RENEWALS ({new Date().toLocaleDateString('en-US', { month: 'short' }).toUpperCase()})
+            RENEWALS (30D + GRACE)
           </p>
           <p className="v text-2xl font-bold text-white font-data tabular-nums">
             {canRevenue ? formatINR(liveOverviewStats.upcomingRenewalsMinor) : liveOverviewStats.upcomingRenewalsCount + ' Due'}
@@ -491,13 +560,15 @@ export default function FloorOverviewPage() {
           <p className="d text-[var(--ink-3)] font-data text-[11px]">{liveOverviewStats.deniedTodayCount} denied today</p>
         </div>
 
-        {/* Stat 6: Active Members */}
+        {/* Stat 6: Active Members (Strictly from live Postgres members!) */}
         <div className="p-3.5 rounded-xl bg-[var(--surface)] border border-[var(--line)] space-y-1">
           <p className="eyebrow text-[9px] text-[var(--ink-3)] tracking-wider font-data uppercase">
             ACTIVE MEMBERS
           </p>
-          <p className="v text-2xl font-bold text-white font-data tabular-nums">{metrics.activeMembers}</p>
-          <p className="d text-[var(--ink-3)] font-data text-[11px]">of {metrics.totalMembers} total members</p>
+          <p className="v text-2xl font-bold text-white font-data tabular-nums">{liveOverviewStats.validMembersCount}</p>
+          <p className="d text-[var(--ink-3)] font-data text-[11px]">
+            {liveOverviewStats.activeOnlyCount} active · {liveOverviewStats.expiringOnlyCount} expiring · of {liveOverviewStats.totalMembersCount}
+          </p>
         </div>
       </div>
 
@@ -571,9 +642,18 @@ export default function FloorOverviewPage() {
 
           {/* Revenue Mix Progress Rows */}
           <div>
-            <p className="eyebrow text-[9px] text-[var(--ink-3)] tracking-wider font-data uppercase mb-2.5">
-              REVENUE MIX · {new Date().toLocaleDateString('en-US', { month: 'long' }).toUpperCase()}
-            </p>
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <p className="eyebrow text-[9px] text-[var(--ink-3)] tracking-wider font-data uppercase">
+                {liveOverviewStats.revenueMixSource === 'invoices'
+                  ? `REVENUE MIX · ${new Date().toLocaleDateString('en-US', { month: 'long' }).toUpperCase()}`
+                  : 'ACTIVE MEMBERSHIP BOOK MIX'}
+              </p>
+              {canRevenue && liveOverviewStats.mrrMinor > 0 && (
+                <span className="text-[10px] font-data text-emerald-400">
+                  MRR {formatINR(liveOverviewStats.mrrMinor)}
+                </span>
+              )}
+            </div>
 
             <div className="space-y-2">
               <div className="console-grow g1">
@@ -761,6 +841,7 @@ export default function FloorOverviewPage() {
       {/* ─── Today's Pending Follow-ups (Renewals, Fresh Enquiries, Trials Booked) ─── */}
       <TodayPendingFollowups
         className="mt-5"
+        members={remoteMembers.length > 0 ? remoteMembers : undefined}
         onOpenRenewInvoice={(id) => {
           setSelectedMemberIdForInvoice(id)
           setCreateInvoiceOpen(true)
@@ -768,16 +849,27 @@ export default function FloorOverviewPage() {
       />
 
       {/* ─── Target & Achievement: 12-Month Bar Graph & Current Month Pacing ─── */}
-      {canRevenue && <TargetAchievementChart className="mt-5" />}
+      {canRevenue && (
+        <TargetAchievementChart
+          className="mt-5"
+          monthlyTrend={liveRevenue?.monthlyTrend}
+          mrrMinor={liveRevenue?.portfolio?.mrrMinor}
+          revenueTargets={liveRevenue?.revenueTargets}
+        />
+      )}
 
       {/* ─── Membership Status Report Graph ─── */}
-      <MembershipStatusReportGraph className="mt-5" />
+      <MembershipStatusReportGraph
+        className="mt-5"
+        members={remoteMembers.length > 0 ? remoteMembers : undefined}
+      />
 
       {/* ─── Modals ─── */}
       {/* Birthday Reminder Pop-up */}
       <BirthdayReminderModal
         open={birthdayModalOpen}
         onOpenChange={setBirthdayModalOpen}
+        members={remoteMembers.length > 0 ? remoteMembers : undefined}
       />
 
       {/* Same-Day & Period Expiry Explorer Modal */}
@@ -785,6 +877,7 @@ export default function FloorOverviewPage() {
         open={expiryModalOpen}
         onOpenChange={setExpiryModalOpen}
         initialMode={expiryModalMode}
+        members={remoteMembers.length > 0 ? remoteMembers : undefined}
         onRenewMember={(id) => {
           setSelectedMemberIdForInvoice(id)
           setExpiryModalOpen(false)

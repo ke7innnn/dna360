@@ -476,48 +476,11 @@ export default function CreateInvoiceModal({
             return
           }
 
-          // Record payment against the created invoice
-          recordPayment(pendingInvoice.id, {
-            mode: 'UPI',
-            amountMinor: netPayableMinor,
-            transactionRef: rzpRes.razorpay_payment_id,
-          })
-
-          // Grant membership / package to the member record
-          const newMembership: MembershipRecord = {
-            id: `ms_rzp_${Date.now()}`,
-            product_id: selectedProduct.id,
-            product_name: selectedProduct.name,
-            product_category: selectedProduct.category,
-            enrolment_date: todayStr,
-            activation_date: activationDate,
-            expiry_date: expiryDate,
-            amount_paid: netPayableMinor,
-            discount_amount: discountMinor,
-            discount_reason: discountMinor > 0 ? (discountReason || 'Approved Discount') : null,
-            discount_approved_by: discountMinor > 0 ? discountApprover : null,
-            tax_rate: selectedProduct.tax_rate,
-            status: 'active',
-            invoice_id: pendingInvoice.id,
-            invoice_number: pendingInvoice.invoiceNumber,
-            sales_rep_id: selectedRep?.id || 'usr_fc_01',
-            sales_rep_name: selectedRep?.name || 'Rajesh Poojary',
-            sessions_total: selectedProduct.session_count || null,
-            sessions_consumed: 0,
-            sessions_remaining: selectedProduct.session_count || null,
-            access_window: selectedProduct.name.includes('Happy Hours') ? { start: '12:00', end: '15:30' } : null,
-            void_reason: null,
-            voided_by: null,
-            voided_at: null,
-            transferred_from: null,
-            transferred_to: null,
-            transfer_fee_invoice_id: null,
-          }
-          updateMember(selectedMember.id, {
-            status: 'active',
-            active_memberships: [newMembership, ...(selectedMember.active_memberships || [])],
-            lifetime_value: (selectedMember.lifetime_value || 0) + netPayableMinor,
-          })
+          // Single-writer: server verify-payment already settled invoice, payment & membership in Postgres!
+          const { syncMembersFromRemote } = await import('@/lib/members')
+          await syncMembersFromRemote(true).catch(() => null)
+          window.dispatchEvent(new Event('dna360_invoices_updated'))
+          window.dispatchEvent(new Event('dna360_members_updated'))
 
           setLoading(false)
           toast.success(`Tax Invoice Settled: ${pendingInvoice.invoiceNumber}`, {

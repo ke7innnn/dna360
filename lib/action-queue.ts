@@ -8,6 +8,8 @@
 import { getStoredMembers } from '@/lib/members'
 import { getStoredLeads } from '@/lib/leads'
 import { logAuditEvent } from '@/lib/audit'
+import { toLocalDateStr, parseLocalDate } from '@/lib/dates'
+import { isPersonalTrainingMembership } from '@/lib/plan-pricing'
 
 export type ActionQueueCategory = 'RENEWAL' | 'GRACE_RECOVERY' | 'PT_BURNDOWN' | 'LEAD_OUTREACH'
 export type ActionQueueStatus = 'pending' | 'done' | 'snoozed'
@@ -42,61 +44,79 @@ export function generateDailyActionQueue(): ActionQueueItem[] {
 
   const queue: ActionQueueItem[] = []
 
+  const todayStr = toLocalDateStr()
+  const todayMs = parseLocalDate(todayStr).getTime()
+
   // 1. Grace Period Critical Items (Top Priority)
   const graceMembers = members.filter((m) => m.status === 'grace_period').slice(0, 4)
-  graceMembers.forEach((m, idx) => {
+  graceMembers.forEach((m) => {
+    const expStr = m.active_memberships?.[0]?.expiry_date?.slice(0, 10) || todayStr
+    const daysExpired = Math.max(0, Math.round((todayMs - parseLocalDate(expStr).getTime()) / 86400000))
+    const graceLeft = Math.max(0, 7 - daysExpired)
     queue.push({
       id: `act_grace_${m.id}`,
       category: 'GRACE_RECOVERY',
       title: `Grace Period Dues: ${m.name}`,
-      description: `Plan expired ${idx + 2} days ago. In 7-day grace window · Call to settle dues before turnstile lockout.`,
+      description: `Plan expired ${daysExpired} day${daysExpired === 1 ? '' : 's'} ago. In 7-day grace window · Call to settle dues before turnstile lockout.`,
       memberId: m.id,
       memberName: m.name,
       phone: m.phone,
-      assignedTo: 'Rajesh Poojary',
-      assignedRole: 'Fitness Consultant',
+      assignedTo: 'Monica Picholla',
+      assignedRole: 'Sales Head',
       priority: 'CRITICAL',
       status: 'pending',
-      dueDate: '2026-08-31',
-      dueCountdown: `${5 - idx} days left in grace`,
+      dueDate: expStr,
+      dueCountdown: `${graceLeft} day${graceLeft === 1 ? '' : 's'} left in grace`,
       ltvMinor: m.lifetime_value,
-      planName: m.active_memberships[0]?.product_name || 'Annual Gym',
-      expiryDate: m.active_memberships[0]?.expiry_date || undefined,
+      planName: m.active_memberships?.[0]?.product_name || 'Annual Gym',
+      expiryDate: m.active_memberships?.[0]?.expiry_date || undefined,
     })
   })
 
-  // 2. Renewals Due in 7 Days (Sorted by Highest LTV)
+  // 2. Renewals Due Soon (Sorted by earliest expiry date)
   const expiringMembers = members
     .filter((m) => m.status === 'expiring_soon')
-    .sort((a, b) => (b.lifetime_value || 0) - (a.lifetime_value || 0))
+    .sort((a, b) =>
+      String(a.active_memberships?.[0]?.expiry_date || '9999').localeCompare(
+        String(b.active_memberships?.[0]?.expiry_date || '9999')
+      )
+    )
     .slice(0, 5)
 
   expiringMembers.forEach((m, idx) => {
+    const expStr = m.active_memberships?.[0]?.expiry_date?.slice(0, 10) || todayStr
+    const daysLeft = Math.max(0, Math.round((parseLocalDate(expStr).getTime() - todayMs) / 86400000))
     queue.push({
       id: `act_renew_${m.id}`,
       category: 'RENEWAL',
-      title: `High-Value Renewal: ${m.name}`,
-      description: `${m.active_memberships[0]?.product_name || 'Annual Plan'} expires in ${idx + 2} days · LTV ₹${((m.lifetime_value || 0) / 100).toLocaleString()}`,
+      title: `Renewal Due: ${m.name}`,
+      description: `${m.active_memberships?.[0]?.product_name || 'Annual Plan'} expires ${daysLeft === 0 ? 'today' : `in ${daysLeft} days`}`,
       memberId: m.id,
       memberName: m.name,
       phone: m.phone,
-      assignedTo: idx % 2 === 0 ? 'Rajesh Poojary' : 'Keith Fernandes',
+      assignedTo: idx % 2 === 0 ? 'Monica Picholla' : 'Keith Shah',
       assignedRole: 'Sales Head',
       priority: 'HIGH',
       status: 'pending',
-      dueDate: '2026-09-02',
-      dueCountdown: `in ${idx + 2} days`,
+      dueDate: expStr,
+      dueCountdown: daysLeft === 0 ? 'Today' : `in ${daysLeft} days`,
       ltvMinor: m.lifetime_value,
-      planName: m.active_memberships[0]?.product_name,
-      expiryDate: m.active_memberships[0]?.expiry_date || undefined,
+      planName: m.active_memberships?.[0]?.product_name,
+      expiryDate: m.active_memberships?.[0]?.expiry_date || undefined,
     })
   })
 
-  // 3. PT Pack Burn-Down Upsell (Sessions <= 2 remaining)
+  // 3. PT Pack Burn-Down Upsell (Sessions <= 3 remaining)
   const ptMembers = members
     .filter((m) => {
-      const ms = m.active_memberships[0]
-      return ms && ms.sessions_total && ms.sessions_remaining !== null && ms.sessions_remaining <= 3
+      const ms = m.active_memberships?.[0]
+      return (
+        ms &&
+        isPersonalTrainingMembership(ms) &&
+        ms.sessions_total &&
+        ms.sessions_remaining !== null &&
+        ms.sessions_remaining <= 3
+      )
     })
     .slice(0, 3)
 
@@ -106,7 +126,7 @@ export function generateDailyActionQueue(): ActionQueueItem[] {
       id: `act_pt_${m.id}`,
       category: 'PT_BURNDOWN',
       title: `PT Pack Top-Up: ${m.name}`,
-      description: `Only ${ms.sessions_remaining} sessions left of ${ms.sessions_total} total · Pitch renewal pack with Coach ${m.assigned_trainer_name || 'Rajesh'}`,
+      description: `Only ${ms.sessions_remaining} sessions left of ${ms.sessions_total} total · Pitch renewal pack with Coach ${m.assigned_trainer_name || 'Rajesh Poojary'}`,
       memberId: m.id,
       memberName: m.name,
       phone: m.phone,
@@ -114,10 +134,10 @@ export function generateDailyActionQueue(): ActionQueueItem[] {
       assignedRole: 'Head Trainer',
       priority: 'HIGH',
       status: 'pending',
-      dueDate: '2026-09-01',
+      dueDate: ms.expiry_date?.slice(0, 10) || todayStr,
       dueCountdown: `${ms.sessions_remaining} sessions left`,
       planName: ms.product_name,
-      sessionsLeft: ms.sessions_remaining || 1,
+      sessionsLeft: ms.sessions_remaining || 0,
     })
   })
 
@@ -136,7 +156,7 @@ export function generateDailyActionQueue(): ActionQueueItem[] {
         assignedRole: 'Asst Sales Head',
         priority: 'MEDIUM',
         status: 'pending',
-        dueDate: new Date().toISOString().slice(0, 10),
+        dueDate: toLocalDateStr(),
         dueCountdown: 'Today',
         planName: l.planInterest || 'General Membership',
       })
@@ -156,7 +176,7 @@ export function generateDailyActionQueue(): ActionQueueItem[] {
         assignedRole: 'Sales Executive',
         priority: 'MEDIUM',
         status: 'pending',
-        dueDate: new Date().toISOString().slice(0, 10),
+        dueDate: toLocalDateStr(),
         dueCountdown: 'Today',
         planName: m.active_memberships[0]?.product_name || 'Annual Gym Membership',
       })

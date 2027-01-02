@@ -37,6 +37,7 @@ import { getPendingConfig } from '@/lib/settings'
 import { useRealtimeSync } from '@/hooks/useRealtimeSync'
 import type { AccessLogEntry, AccessDecision } from '@/types/attendance'
 import { formatINR } from '@/lib/gst'
+import { evaluateCheckIn } from '@/lib/checkin'
 import { getInitials } from '@/lib/utils'
 import type { WalkInLead, PosSale, Locker } from '@/types/frontdesk'
 import type { Member } from '@/types/member'
@@ -263,83 +264,39 @@ export default function FrontDeskPage() {
       timestamp: string
     }
 
-    if (found.status === 'blacklisted' || found.blacklisted) {
+    const check = evaluateCheckIn(found)
+    if (check.decision === 'GRANTED') {
       resultPayload = {
-        status: 'DENIED',
+        status: 'GRANTED',
         memberName: found.name,
         memberCode: found.member_code,
-        message: 'Turnstile Access Blocked · Member is Blacklisted (Misconduct / Dues)',
+        message: check.reason || 'Turnstile Gate 1 Unlocked · Welcome to DNA 360 Powai',
         timestamp: now,
       }
-      setLastCheckInResult({
-        status: 'DENIED',
-        member: found,
-        message: resultPayload.message,
-        timestamp: now,
-      })
-      logCheckIn(found, 'DENIED')
-    } else if (String(found.status).toLowerCase() === 'frozen') {
-      resultPayload = {
-        status: 'DENIED',
-        memberName: found.name,
-        memberCode: found.member_code,
-        message: 'Membership Frozen · Turnstile access paused until unfreeze date',
-        timestamp: now,
-      }
-      setLastCheckInResult({
-        status: 'DENIED',
-        member: found,
-        message: resultPayload.message,
-        timestamp: now,
-      })
-      logCheckIn(found, 'DENIED')
-    } else if (found.status === 'inactive') {
-      resultPayload = {
-        status: 'DENIED',
-        memberName: found.name,
-        memberCode: found.member_code,
-        message: 'Membership Expired · Please renew at front desk',
-        timestamp: now,
-      }
-      setLastCheckInResult({
-        status: 'DENIED',
-        member: found,
-        message: resultPayload.message,
-        timestamp: now,
-      })
-      logCheckIn(found, 'DENIED')
-    } else if (found.status === 'grace_period') {
-      const graceDays = getPendingConfig().grace_period_days || 7
+    } else if (check.decision === 'GRANTED_GRACE_PERIOD') {
       resultPayload = {
         status: 'GRACE',
         memberName: found.name,
         memberCode: found.member_code,
-        message: `Grace Period Access · Plan expired; ${graceDays}-day grace window`,
+        message: check.reason || 'Grace Period Access · Plan expired; within grace window',
         timestamp: now,
       }
-      setLastCheckInResult({
-        status: 'GRACE',
-        member: found,
-        message: resultPayload.message,
-        timestamp: now,
-      })
-      logCheckIn(found, 'GRACE')
     } else {
       resultPayload = {
-        status: 'GRANTED',
+        status: 'DENIED',
         memberName: found.name,
         memberCode: found.member_code,
-        message: 'Turnstile Gate 1 Unlocked · Welcome to DNA 360 Powai',
+        message: check.reason || 'Turnstile Access Denied · Check membership validity',
         timestamp: now,
       }
-      setLastCheckInResult({
-        status: 'GRANTED',
-        member: found,
-        message: resultPayload.message,
-        timestamp: now,
-      })
-      logCheckIn(found, 'GRANTED')
     }
+    setLastCheckInResult({
+      status: resultPayload.status,
+      member: found,
+      message: resultPayload.message,
+      timestamp: now,
+    })
+    logCheckIn(found, resultPayload.status)
 
     setScanInput('')
     return resultPayload
@@ -622,7 +579,7 @@ export default function FrontDeskPage() {
               </h2>
             </div>
             <p className="font-ui text-xs text-[var(--muted)]">
-              Scan turnstile RFID card, dynamic member QR token, or enter code (e.g. DNA-2025-0012)
+              Scan turnstile RFID card, dynamic member QR token, or enter code (e.g. DNA-POW-0001)
             </p>
 
             <form onSubmit={handleProcessScan} className="flex flex-col sm:flex-row flex-wrap gap-2">

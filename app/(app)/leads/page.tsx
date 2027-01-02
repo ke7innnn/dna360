@@ -70,7 +70,7 @@ export default function LeadsPage() {
                 source: remote.source || 'Website',
                 stage: mappedStage,
                 goal: remote.goal || remote.interestType || 'General Fitness',
-                expectedDealValueMinor: Number(remote.expectedDealValueMinor || 4350000),
+                expectedDealValueMinor: Number(remote.expectedDealValueMinor ?? 0),
                 assignedRepId: remote.assignedRepId || remote.assignedTo || 'usr_fc_01',
                 assignedRepName: remote.assignedRepName || remote.assignedToName || 'Front Desk',
                 notes: remote.notes || '',

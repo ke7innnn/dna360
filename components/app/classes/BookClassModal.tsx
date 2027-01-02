@@ -78,6 +78,8 @@ export default function BookClassModal({
           memberId: selectedMemberId,
           memberName: selectedMember?.name,
           memberCode: selectedMember?.member_code,
+          memberPhone: selectedMember?.phone,
+          isAdminOverride: true,
           useAdjustmentCredit,
         }),
       })

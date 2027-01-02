@@ -20,6 +20,7 @@ import { getStoredMembers, updateMember } from '@/lib/members'
 import { evaluateCheckIn } from '@/lib/checkin'
 import { logAuditEvent } from '@/lib/audit'
 import { validateAndConsumeQrToken, recordInvalidScan } from '@/lib/qr-security'
+import { toLocalDateStr } from '@/lib/dates'
 
 const ACCESS_LOGS_STORAGE_KEY = 'dna360_access_logs'
 
@@ -116,6 +117,8 @@ export async function syncAccessLogsFromRemote(): Promise<AccessLogEntry[]> {
           (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
         )
         localStorage.setItem(ACCESS_LOGS_STORAGE_KEY, JSON.stringify(merged.slice(0, 5000)))
+        window.dispatchEvent(new Event('dna360_access_logs_updated'))
+        window.dispatchEvent(new Event('dna360_attendance_updated'))
         return merged
       }
     }
@@ -154,22 +157,41 @@ export function getAccessLogs(filters: AttendanceFilterOptions = {}): AccessLogE
 
 export function getLiveOccupancy(_branchId?: string): FloorOccupancy {
   const logs = getStoredAccessLogs()
-  const todayStr = new Date().toISOString().slice(0, 10)
-  const todaysLogs = logs.filter(l => l.timestamp.startsWith(todayStr))
+  const todayStr = toLocalDateStr()
+  const todaysLogs = logs.filter((l) => toLocalDateStr(new Date(l.timestamp)) === todayStr)
 
   const ninetyMinsAgo = Date.now() - 90 * 60 * 1000
-  const activeOnFloor = todaysLogs.filter(
-    (l) =>
-      !String(l.reason || '').toLowerCase().includes('exit check-out') &&
+  const latestByMember = new Map<string, AccessLogEntry>()
+  const hourCounts = new Map<number, number>()
+  for (const l of todaysLogs) {
+    const key = l.memberId && l.memberId !== 'unknown' ? l.memberId : l.id
+    const prev = latestByMember.get(key)
+    if (!prev || new Date(l.timestamp).getTime() > new Date(prev.timestamp).getTime()) {
+      latestByMember.set(key, l)
+    }
+    const isExit = String(l.reason || '').toLowerCase().includes('exit check-out')
+    if (!isExit && (l.decision === 'GRANTED' || l.decision === 'GRANTED_GRACE_PERIOD' || l.decision === 'MANUAL_OVERRIDE')) {
+      const istHour = new Date(new Date(l.timestamp).getTime() + 330 * 60 * 1000).getUTCHours()
+      hourCounts.set(istHour, (hourCounts.get(istHour) || 0) + 1)
+    }
+  }
+  const activeOnFloor = Array.from(latestByMember.values()).filter((l) => {
+    const isExit = String(l.reason || '').toLowerCase().includes('exit check-out')
+    return (
+      !isExit &&
       (l.decision === 'GRANTED' || l.decision === 'GRANTED_GRACE_PERIOD' || l.decision === 'MANUAL_OVERRIDE') &&
       new Date(l.timestamp).getTime() >= ninetyMinsAgo
-  ).length
+    )
+  }).length
+  const topHour = Array.from(hourCounts.entries()).sort((a, b) => b[1] - a[1])[0]
+  const fmtH = (h: number) => `${String(h % 12 === 0 ? 12 : h % 12).padStart(2, '0')}:00 ${h >= 12 ? 'PM' : 'AM'}`
+  const peakTimeToday = topHour ? `${fmtH(topHour[0])} – ${fmtH((topHour[0] + 1) % 24)}` : '—'
 
   return {
     currentCount: Math.min(200, activeOnFloor),
     maxCapacity: 200,
-    peakTimeToday: '07:30 - 09:30 AM',
-    avgDwellMinutes: 68,
+    peakTimeToday,
+    avgDwellMinutes: 0,
   }
 }
 

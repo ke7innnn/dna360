@@ -379,7 +379,7 @@ export async function middleware(req: NextRequest) {
       const STAFF_ROUTE_GUARDS: Array<{ prefixes: string[]; allowed: Set<string> }> = [
         {
           prefixes: ['/analytics', '/revenue'],
-          allowed: new Set(['owner', 'owner_admin', 'hr_head', 'marketing_head', 'sales_head']),
+          allowed: new Set(['owner', 'owner_admin']),
         },
         {
           prefixes: ['/settings/roles'],

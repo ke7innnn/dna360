@@ -108,6 +108,22 @@ export const ROLE_CAPS: Record<string, Capability[]> = {
     ...SELF_SERVICE_BASELINE,
   ],
 
+  // 2b. MARKETING HEAD — Leads, campaigns, WhatsApp outreach (NO revenue.view by default!)
+  marketing_head: [
+    'leads.manage',
+    'campaigns.manage',
+    'whatsapp.send',
+    'members.view.all',
+    ...SELF_SERVICE_BASELINE,
+  ],
+  MARKETING_HEAD: [
+    'leads.manage',
+    'campaigns.manage',
+    'whatsapp.send',
+    'members.view.all',
+    ...SELF_SERVICE_BASELINE,
+  ],
+
   // 3. SALES HEAD (Asst Sales Head) — Memberships, full sales pipeline, invoicing (NO HR, NO admin)
   sales_head: [
     'leads.manage',

@@ -31,7 +31,8 @@ import { cn } from '@/lib/utils'
 
 function BillingPageContent() {
   const searchParams = useSearchParams()
-  const { canRevenue } = useAuth()
+  const { user, can, canRevenue } = useAuth()
+  const [allInvoices, setAllInvoices] = useState<TaxInvoice[]>([])
   const [invoices, setInvoices] = useState<TaxInvoice[]>([])
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
@@ -63,25 +64,44 @@ function BillingPageContent() {
   const pageSize = 12
 
   const refreshInvoices = React.useCallback(() => {
-    const list = getInvoices({
-      search,
-      status: statusFilter as any,
-      paymentMode: paymentModeFilter as any,
-    })
-    setInvoices(list)
-    fetch('/api/members?includeInvoices=true')
+    const applyFilter = (source: TaxInvoice[]) => {
+      const q = search.toLowerCase().trim()
+      return source.filter((inv) => {
+        if (statusFilter !== 'all' && inv.status !== statusFilter) return false
+        if (paymentModeFilter !== 'all') {
+          const hasMode = (inv.payments || []).some(
+            (p) => String(p.mode || '').toLowerCase() === paymentModeFilter.toLowerCase()
+          )
+          if (!hasMode) return false
+        }
+        if (q) {
+          const ok =
+            String(inv.invoiceNumber || '').toLowerCase().includes(q) ||
+            String(inv.memberName || '').toLowerCase().includes(q) ||
+            String(inv.memberPhone || '').toLowerCase().includes(q)
+          if (!ok) return false
+        }
+        return true
+      })
+    }
+
+    fetch('/api/members?includeInvoices=true', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (Array.isArray(data?.invoices)) {
-          const allLocal = getInvoices({})
-          const map = new Map<string, TaxInvoice>()
-          for (const inv of allLocal) {
-            map.set(inv.id, inv)
-          }
-          for (const remote of data.invoices) {
-            if (remote?.id && remote?.invoiceNumber) {
-              const existing = map.get(remote.id)
-              map.set(remote.id, {
+          const existingLocal = new Map<string, TaxInvoice>()
+          for (const inv of getInvoices({})) existingLocal.set(inv.id, inv)
+
+          const normalized: TaxInvoice[] = data.invoices
+            .filter((r: any) => r?.id && r?.invoiceNumber)
+            .map((remote: any) => {
+              const existing = existingLocal.get(remote.id)
+              const taxTotal = Number(remote.cgstMinor || 0) + Number(remote.sgstMinor || 0)
+              const derivedRate =
+                Number(remote.taxableMinor || 0) > 0 && Math.round((taxTotal / Number(remote.taxableMinor)) * 100) >= 15
+                  ? 0.18
+                  : 0.05
+              return {
                 ...existing,
                 ...remote,
                 items: existing?.items || [
@@ -89,12 +109,12 @@ function BillingPageContent() {
                     id: `li_${remote.id}`,
                     productId: 'prod_membership',
                     description: remote.notes || 'Gym Membership / Package',
-                    sacCode: '999723',
+                    sacCode: derivedRate >= 0.18 ? '998361' : '999723',
                     quantity: 1,
                     unitPriceInclusiveMinor: remote.grandTotalMinor,
                     discountMinor: 0,
                     taxableMinor: remote.taxableMinor,
-                    taxRate: 0.05,
+                    taxRate: derivedRate,
                     cgstMinor: remote.cgstMinor,
                     sgstMinor: remote.sgstMinor,
                     totalMinor: remote.grandTotalMinor,
@@ -103,19 +123,17 @@ function BillingPageContent() {
                 totalDiscountMinor: existing?.totalDiscountMinor || 0,
                 salesRepId: existing?.salesRepId || 'usr_fc_01',
                 createdBy: existing?.createdBy || { id: 'system', name: remote.salesRepName || 'System', role: 'Staff' },
-              })
-            }
-          }
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('dna360_invoices_v2', JSON.stringify(Array.from(map.values())))
-          }
-          setInvoices(
-            getInvoices({
-              search,
-              status: statusFilter as any,
-              paymentMode: paymentModeFilter as any,
+              }
             })
-          )
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('dna360_invoices_v2', JSON.stringify(normalized))
+          }
+          setAllInvoices(normalized)
+          setInvoices(applyFilter(normalized))
+        } else {
+          const local = getInvoices({})
+          setAllInvoices(local)
+          setInvoices(applyFilter(local))
         }
       })
       .catch(() => null)
@@ -242,21 +260,48 @@ function BillingPageContent() {
     },
   ]
 
+  // KPIs ALWAYS computed over unfiltered `allInvoices` (aligned with /api/revenue!)
   const currentMonthPrefix = toLocalDateStr().slice(0, 7)
-  const totalBilled = invoices.reduce(
+  const kpiSource = allInvoices.length > 0 ? allInvoices : invoices
+  const totalBilled = kpiSource.reduce(
     (acc, inv) =>
-      inv.status === 'paid' && String(inv.issueDate || '').startsWith(currentMonthPrefix)
-        ? acc + (inv.grandTotalMinor || 0)
+      (inv.status === 'paid' || inv.status === 'partially_paid') &&
+      String(inv.issueDate || '').startsWith(currentMonthPrefix)
+        ? acc + Number(inv.paidAmountMinor ?? inv.grandTotalMinor ?? 0)
         : acc,
     0
   )
-  const totalTax = invoices.reduce(
+  const totalTax = kpiSource.reduce(
     (acc, inv) =>
-      inv.status === 'paid' && String(inv.issueDate || '').startsWith(currentMonthPrefix)
-        ? acc + ((inv.cgstMinor || 0) + (inv.sgstMinor || 0))
+      (inv.status === 'paid' || inv.status === 'partially_paid') &&
+      String(inv.issueDate || '').startsWith(currentMonthPrefix)
+        ? acc + (Number(inv.cgstMinor || 0) + Number(inv.sgstMinor || 0))
         : acc,
     0
   )
+
+  const handleExportGstr1 = async () => {
+    try {
+      const res = await fetch(`/api/billing/export-gstr1?month=${currentMonthPrefix}`)
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        toast.error(err.error || 'Failed to export GSTR-1')
+        return
+      }
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `DNA360_GSTR1_${currentMonthPrefix}.csv`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+      toast.success('GSTR-1 CSV exported')
+    } catch {
+      toast.error('Network error exporting GSTR-1')
+    }
+  }
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto select-none">
@@ -264,16 +309,28 @@ function BillingPageContent() {
       <PageHeader
         eyebrow="FINANCE & COMPLIANCE · TAX INVOICES"
         title="Invoices & Billing"
-        description="Back-calculated GST tax invoice engine, SAC 999723 fitness tariffs, automated credit notes, and audit-ready GSTR-1 exports."
+        description="Back-calculated GST tax invoice engine, SAC 999723/998361 tariffs, automated credit notes, and audit-ready GSTR-1 exports."
         actions={
-          <Button
-            variant="primary"
-            size="md"
-            onClick={() => setCreateInvoiceOpen(true)}
-            icon={<Plus className="w-3.5 h-3.5" />}
-          >
-            Raise tax invoice
-          </Button>
+          <div className="flex items-center gap-2">
+            {(canRevenue || can('billing.export')) && (
+              <Button
+                variant="secondary"
+                size="md"
+                onClick={handleExportGstr1}
+                icon={<Download className="w-3.5 h-3.5" />}
+              >
+                Export GSTR-1
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              size="md"
+              onClick={() => setCreateInvoiceOpen(true)}
+              icon={<Plus className="w-3.5 h-3.5" />}
+            >
+              Raise tax invoice
+            </Button>
+          </div>
         }
       />
 
@@ -282,13 +339,13 @@ function BillingPageContent() {
         {canRevenue && (
           <>
             <StatTile
-              label="BILLED REVENUE (MTD)"
+              label="COLLECTED REVENUE (MTD)"
               value={formatINR(totalBilled)}
               unit="PAID"
               icon={<Receipt className="w-4 h-4 text-[var(--green)]" />}
             />
             <StatTile
-              label="GST COLLECTED (MTD)"
+              label="GST BILLED (MTD)"
               value={formatINR(totalTax)}
               unit="TAX"
               icon={<CreditCard className="w-4 h-4 text-[var(--accent)]" />}
@@ -297,13 +354,13 @@ function BillingPageContent() {
         )}
         <StatTile
           label="PAID INVOICES"
-          value={invoices.filter((i) => i.status === 'paid').length}
+          value={kpiSource.filter((i) => i.status === 'paid').length}
           unit="INVOICES"
           icon={<CheckCircle className="w-4 h-4 text-[var(--green)]" />}
         />
         <StatTile
           label="PENDING COLLECTION"
-          value={invoices.filter((i) => i.status === 'pending' || i.status === 'overdue').length}
+          value={kpiSource.filter((i) => i.status === 'pending' || i.status === 'partially_paid' || i.status === 'overdue').length}
           unit="RECEIVABLES"
           icon={<Clock className="w-4 h-4 text-[var(--amber)]" />}
           delta={{ text: 'Follow up required', type: 'warn' }}
@@ -331,9 +388,22 @@ function BillingPageContent() {
           >
             <option value="all">All Statuses</option>
             <option value="paid">Paid</option>
+            <option value="partially_paid">Partially Paid</option>
             <option value="pending">Pending</option>
             <option value="overdue">Overdue</option>
             <option value="void">Void</option>
+          </select>
+          <select
+            value={paymentModeFilter}
+            onChange={(e) => setPaymentModeFilter(e.target.value)}
+            className="h-[36px] px-3 font-ui text-xs rounded-[var(--r-sm)] bg-[var(--bg-elev)] border border-[var(--line)] text-[var(--ink)] outline-none"
+          >
+            <option value="all">All Modes</option>
+            <option value="UPI">UPI</option>
+            <option value="Card">Card</option>
+            <option value="Cash">Cash</option>
+            <option value="Net Banking">Net Banking</option>
+            <option value="Razorpay Live">Razorpay</option>
           </select>
         </div>
       </div>
@@ -362,7 +432,11 @@ function BillingPageContent() {
           voidInvoice({
             invoiceId: inv.id,
             voidReason: 'Voided by administrative supervisor',
-            voidedBy: { id: 'usr_admin', name: 'Executive Admin', role: 'Owner' },
+            voidedBy: {
+              id: user?.id || 'usr_staff',
+              name: user?.name || 'Staff',
+              role: user?.role?.name || 'Staff',
+            },
             issueCreditNote: false,
           })
           toast.success('Invoice marked VOID')

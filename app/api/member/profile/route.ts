@@ -7,6 +7,7 @@ import {
   isMembershipCurrentlyValid,
   deriveHappyHoursWindow,
 } from '@/lib/live-status'
+import { isPersonalTrainingMembership, isSessionPackMembership } from '@/lib/plan-pricing'
 import { revokeAllSessionsForUser } from '@/lib/server-auth'
 
 export const dynamic = 'force-dynamic'
@@ -161,8 +162,8 @@ export async function GET(req: NextRequest) {
       )
     }
 
-    // Fetch latest body metrics, active program, freeze requests, and workout logs in parallel
-    const [recentMetrics, activeProgram, freezeNotes, recentWorkouts] = await Promise.all([
+    // Fetch latest body metrics, active program, freeze requests, staff notes, invoices, and workout logs in parallel
+    const [recentMetrics, activeProgram, freezeNotes, staffNoteRows, invoiceRows, recentWorkouts] = await Promise.all([
       prisma.bodyMetric.findMany({
         where: { memberId: member.id },
         orderBy: { recordedAt: 'desc' },
@@ -176,6 +177,17 @@ export async function GET(req: NextRequest) {
         where: { authorId: 'FREEZE_REQUEST', memberId: member.id },
         orderBy: { createdAt: 'desc' },
         take: 10,
+      }).catch(() => []),
+      prisma.coachNote.findMany({
+        where: { authorId: 'STAFF_NOTE', memberId: member.id },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+      }).catch(() => []),
+      prisma.invoice.findMany({
+        where: { memberId: member.id },
+        include: { payments: true },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
       }).catch(() => []),
       prisma.workoutSession.findMany({
         where: { memberId: member.id },
@@ -195,14 +207,12 @@ export async function GET(req: NextRequest) {
     const activeGymMs = activeValidMemberships.find((m) => m.category === 'gym_membership')
     const primaryMs = activeGymMs || activeValidMemberships[0] || member.memberships[0]
 
+    // Strictly classify real 1-on-1 Personal Training (NEVER Fitzone / Spinning / Massage / Pilates!)
     const ptMs = member.memberships.find(
-      (m) =>
-        isMembershipCurrentlyValid(m, false) &&
-        m.category !== 'reformer_pilates' &&
-        (m.category === 'personal_training' ||
-          m.category === 'pt' ||
-          (m.sessionsTotal !== null && m.sessionsTotal !== undefined) ||
-          /\bpt\b|personal/i.test(m.productName || ''))
+      (m) => isMembershipCurrentlyValid(m, false) && isPersonalTrainingMembership(m)
+    )
+    const sessionPackMs = member.memberships.find(
+      (m) => isMembershipCurrentlyValid(m, false) && isSessionPackMembership(m)
     )
 
     const expiry = primaryMs?.expiryDate || null
@@ -216,6 +226,38 @@ export async function GET(req: NextRequest) {
         }
       })
       .filter(Boolean)
+
+    const staffNotes = staffNoteRows
+      .map((n) => {
+        try {
+          return JSON.parse(n.body)
+        } catch {
+          return null
+        }
+      })
+      .filter(Boolean)
+
+    const invoices = invoiceRows.map((inv) => ({
+      id: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      issueDate: inv.issueDate,
+      dueDate: inv.dueDate,
+      status: inv.status,
+      grandTotalMinor: Number(inv.grandTotalMinor || 0),
+      paidAmountMinor: Number(inv.paidAmountMinor || 0),
+      dueAmountMinor: Number(inv.dueAmountMinor || 0),
+      taxableMinor: Number(inv.taxableMinor || 0),
+      cgstMinor: Number(inv.cgstMinor || 0),
+      sgstMinor: Number(inv.sgstMinor || 0),
+      notes: inv.notes || '',
+      payments: (inv.payments || []).map((p) => ({
+        id: p.id,
+        mode: p.mode,
+        amountMinor: Number(p.amountMinor || 0),
+        transactionRef: p.transactionRef || null,
+        recordedAt: p.recordedAt?.toISOString() || null,
+      })),
+    }))
 
     const profile = {
       memberId: member.id,
@@ -255,12 +297,23 @@ export async function GET(req: NextRequest) {
       lastVisitAt: member.lastVisitAt?.toISOString() || null,
       ptSessionsRemaining: ptMs?.sessionsRemaining ?? 0,
       ptSessionsTotal: ptMs?.sessionsTotal ?? 0,
+      sessionPack: sessionPackMs
+        ? {
+            productName: sessionPackMs.productName,
+            category: sessionPackMs.category,
+            sessionsRemaining: sessionPackMs.sessionsRemaining ?? 0,
+            sessionsTotal: sessionPackMs.sessionsTotal ?? 0,
+            expiryDate: sessionPackMs.expiryDate,
+          }
+        : null,
       assignedTrainer: member.assignedTrainerName || null,
       assignedTrainerId: member.assignedTrainerId || null,
       specialInclusions: member.specialInclusions || null,
       adjustmentCreditsRemaining: member.adjustmentCreditsRemaining ?? 0,
       activeProgram: activeProgram || null,
       freezeRequests,
+      staffNotes,
+      invoices,
       recentWorkouts: recentWorkouts.map((w) => ({
         id: w.id,
         title: w.title,

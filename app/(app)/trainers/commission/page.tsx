@@ -25,7 +25,16 @@ export default function TrainerCommissionPage() {
   const roleSlug = (user?.role?.slug || '').toLowerCase()
   const isManager = ['owner_admin', 'owner', 'head_trainer'].includes(roleSlug)
   const [selectedTrainerId, setSelectedTrainerId] = useState(user?.id || 'usr_staff_03')
+  const [selectedMonth, setSelectedMonth] = useState(() => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).slice(0, 7))
   const [commissions, setCommissions] = useState<TrainerCommission[]>([])
+  const [serverSummary, setServerSummary] = useState<{
+    sessionsMtd: number
+    grossPtRevenueMinor: number
+    accruedCommissionMinor: number
+    commissionPct: number
+    commissionBasis: string | null
+    commissionTrigger: string | null
+  } | null>(null)
 
   useEffect(() => {
     if (!isManager && user?.id && selectedTrainerId !== user.id) {
@@ -60,8 +69,16 @@ export default function TrainerCommissionPage() {
   const refreshCommissions = React.useCallback(async () => {
     const localRows = getCommissionLedger(effectiveTrainerId)
     try {
-      const res = await fetch(`/api/pt-ledger?trainerId=${encodeURIComponent(effectiveTrainerId)}`)
+      const res = await fetch(
+        `/api/pt-ledger?trainerId=${encodeURIComponent(effectiveTrainerId)}&month=${encodeURIComponent(selectedMonth)}`,
+        { cache: 'no-store' }
+      )
       const data = res.ok ? await res.json() : null
+      if (data?.summary) {
+        setServerSummary(data.summary)
+        setCommissionBasis(data.summary.commissionBasis || null)
+        if (typeof data.summary.commissionPct === 'number') setCommissionPct(data.summary.commissionPct)
+      }
       if (Array.isArray(data?.logs)) {
         const mapped: TrainerCommission[] = data.logs.map((l: any) => ({
           id: `comm_${l.id}`,
@@ -70,10 +87,10 @@ export default function TrainerCommissionPage() {
           sessionId: l.id,
           clientName: l.memberName,
           date: l.date,
-          sessionValueMinor: 169900,
-          amountMinor: perSessionMinor,
-          basisUsed: commissionBasis || 'not_configured',
-          payoutStatus: commissionBasis ? 'accrued' : 'blocked_pending_config',
+          sessionValueMinor: l.sessionValueMinor ?? 169900,
+          amountMinor: l.commissionEarnedMinor ?? (commissionBasis ? Math.round(((l.sessionValueMinor ?? 169900) * commissionPct) / 100) : 0),
+          basisUsed: l.basisUsed || commissionBasis || 'not_configured',
+          payoutStatus: (l.basisUsed || commissionBasis) ? 'accrued' : 'blocked_pending_config',
         }))
         setCommissions(mapped)
         return
@@ -82,7 +99,7 @@ export default function TrainerCommissionPage() {
       // ignore fallback
     }
     setCommissions(localRows)
-  }, [effectiveTrainerId, perSessionMinor, commissionBasis])
+  }, [effectiveTrainerId, selectedMonth, perSessionMinor, commissionBasis, commissionPct])
 
   useEffect(() => {
     refreshCommissions()

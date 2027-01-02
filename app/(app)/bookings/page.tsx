@@ -21,6 +21,8 @@ import {
   syncBookingsFromRemote,
 } from '@/lib/bookings'
 import { BOOKING_SERVICES, type Booking, type BookingStatus, type BookingServiceType } from '@/types/booking'
+import { useRealtimeSync } from '@/hooks/useRealtimeSync'
+import { toLocalDateStr } from '@/lib/dates'
 import { toast } from '@/components/app/ui/toast'
 import { useRouter } from 'next/navigation'
 
@@ -32,22 +34,30 @@ export default function BookingsManagementPage() {
   const [serviceFilter, setServiceFilter] = useState<string>('all')
   const [searchQuery, setSearchQuery] = useState('')
 
-  const loadData = () => {
+  const loadData = React.useCallback(() => {
     setBookings(getBookings())
     syncBookingsFromRemote().then((merged) => {
       if (merged) setBookings(merged)
     })
-  }
+  }, [])
 
   useEffect(() => {
     loadData()
     const handleUpdate = () => setBookings(getBookings())
     window.addEventListener('dna360_bookings_updated', handleUpdate)
     return () => window.removeEventListener('dna360_bookings_updated', handleUpdate)
-  }, [])
+  }, [loadData])
 
-  const todayStr = new Date().toISOString().split('T')[0]
+  useRealtimeSync({
+    tables: ['CoachNote'],
+    onSync: loadData,
+    localEvents: ['dna360_bookings_updated'],
+    channelKey: 'studio_bookings',
+  })
+
+  const todayStr = toLocalDateStr()
   const todayBookings = bookings.filter((b) => b.bookingDate === todayStr)
+  const scheduledActiveCount = bookings.filter((b) => b.status === 'scheduled').length
   const attendedCount = bookings.filter((b) => b.status === 'attended').length
   const convertedCount = bookings.filter((b) => b.status === 'converted').length
 
@@ -127,7 +137,7 @@ export default function BookingsManagementPage() {
             Total Active Bookings
           </span>
           <p className="font-display font-bold text-3xl text-[#38BDF8] tracking-tight">
-            {bookings.length}
+            {scheduledActiveCount}
           </p>
           <span className="text-[11px] text-[var(--muted)] font-medium block">
             Across 7 service categories

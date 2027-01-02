@@ -15,11 +15,12 @@ import WhatsAppComposeModal from '@/components/app/whatsapp/WhatsAppComposeModal
 import { useAuth } from '@/context/AuthContext'
 import { useRealtimeSync } from '@/hooks/useRealtimeSync'
 import { getMembers, normalizeMember, saveMembers } from '@/lib/members'
-import { getInitials } from '@/lib/utils'
+import { cn, getInitials } from '@/lib/utils'
 import { logAuditEvent } from '@/lib/audit'
 import type { Member } from '@/types/member'
 import { toast } from '@/components/app/ui/toast'
-import { cn } from '@/lib/utils'
+import { isPersonalTrainingMembership } from '@/lib/plan-pricing'
+import { toLocalDateStr } from '@/lib/dates'
 
 export default function MembersPage() {
   const { user, can } = useAuth()
@@ -111,7 +112,6 @@ export default function MembersPage() {
   const refreshMembers = React.useCallback(async () => {
     const localList = getMembers()
     setAllMembersBase(localList)
-    setMembers(applyMemberFilters(localList))
     setSelectedMember((prev) => (prev ? localList.find((m) => m.id === prev.id) || prev : null))
 
     if (typeof window !== 'undefined') {
@@ -132,7 +132,6 @@ export default function MembersPage() {
               saveMembers(liveList, { silent: true })
             }
             setAllMembersBase(liveList)
-            setMembers(applyMemberFilters(liveList))
             setSelectedMember((prev) =>
               prev ? liveList.find((m) => m.id === prev.id) || prev : null
             )
@@ -142,7 +141,29 @@ export default function MembersPage() {
         // Fallback to local members when offline
       }
     }
-  }, [search, statusFilter, planFilter, trainerFilter, isTrainerScoped, user?.id, user?.assignedClientIds])
+  }, [isTrainerScoped, user?.id, user?.assignedClientIds])
+
+  // Client-side filtering (no full 678-row DB fetch on every keystroke!)
+  useEffect(() => {
+    setMembers(applyMemberFilters(allMembersBase))
+  }, [allMembersBase, search, statusFilter, planFilter, trainerFilter, isTrainerScoped, user?.id, user?.assignedClientIds])
+
+  // Debounced server search ONLY when searching digits (>=4 chars) so masked phones still resolve!
+  useEffect(() => {
+    const digits = search.replace(/\D/g, '')
+    if (digits.length < 4) return
+    const timer = setTimeout(() => {
+      fetch(`/api/members?search=${encodeURIComponent(search.trim())}&limit=50`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (Array.isArray(data?.members) && data.members.length > 0) {
+            setMembers(data.members.map(normalizeMember))
+          }
+        })
+        .catch(() => null)
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [search])
 
   const trainerOptions = useMemo(() => {
     const names = new Set<string>()
@@ -197,7 +218,12 @@ export default function MembersPage() {
 
   const activeCount = allMembersBase.filter((m) => m.status === 'active').length
   const expiringCount = allMembersBase.filter((m) => m.status === 'expiring_soon').length
-  const atRiskCount = allMembersBase.filter((m) => m.status === 'grace_period' || m.status === 'inactive').length
+  const graceCount = allMembersBase.filter((m) => m.status === 'grace_period').length
+  const frozenCount = allMembersBase.filter((m) => String(m.status || '').toLowerCase() === 'frozen').length
+  const expiredOrBlockedCount = allMembersBase.filter(
+    (m) => m.status === 'inactive' || m.status === 'blacklisted' || m.blacklisted
+  ).length
+  const atRiskCount = graceCount + expiredOrBlockedCount
 
   const paginatedMembers = members.slice((page - 1) * pageSize, page * pageSize)
   const totalPages = Math.ceil(members.length / pageSize)
@@ -211,7 +237,7 @@ export default function MembersPage() {
             Members
           </h2>
           <p className="font-data text-[10px] text-[var(--ink-3)] tracking-wider mt-1 uppercase">
-            {activeCount} ACTIVE · {expiringCount} EXPIRING · {atRiskCount} AT RISK
+            {allMembersBase.length} TOTAL · {activeCount} ACTIVE · {expiringCount} EXPIRING · {graceCount} GRACE{frozenCount > 0 ? ` · ${frozenCount} FROZEN` : ''}{expiredOrBlockedCount > 0 ? ` · ${expiredOrBlockedCount} EXPIRED/BLOCKED` : ''}
           </p>
         </div>
 
@@ -267,20 +293,26 @@ export default function MembersPage() {
           )}
         </div>
 
-        {/* Filter Chips */}
-        <button
-          onClick={() => {
-            setStatusFilter(statusFilter === 'active' ? 'all' : 'active')
+        {/* Status Dropdown (all statuses!) */}
+        <select
+          value={statusFilter}
+          onChange={(e) => {
+            setStatusFilter(e.target.value as any)
             setPage(1)
           }}
+          aria-label="Filter by status"
           className={cn(
-            'console-chip flex items-center gap-1.5 text-xs',
-            statusFilter === 'active' && 'border-[#4ADE80] text-[#4ADE80]'
+            'console-chip text-xs bg-[var(--surface)] outline-none cursor-pointer',
+            statusFilter !== 'all' && 'border-[#4ADE80] text-[#4ADE80]'
           )}
         >
-          <span>Status</span>
-          <ChevronDown className="w-3 h-3 text-[var(--ink-3)]" />
-        </button>
+          <option value="all">Status: All</option>
+          <option value="active">Active</option>
+          <option value="expiring_soon">Expiring Soon</option>
+          <option value="grace_period">Grace Period</option>
+          <option value="frozen">Frozen</option>
+          <option value="inactive">Expired / Blocked</option>
+        </select>
 
         <select
           value={planFilter}
@@ -381,7 +413,7 @@ export default function MembersPage() {
                 const isGrace = member.status === 'grace_period'
 
                 const ptPlan = member.active_memberships?.find(
-                  (p) => p.sessions_total && p.sessions_total > 0
+                  (p) => isPersonalTrainingMembership(p) && p.sessions_total && p.sessions_total > 0
                 )
                 const ptSessionsText = ptPlan
                   ? `${ptPlan.sessions_remaining ?? 0} / ${ptPlan.sessions_total}`
@@ -442,12 +474,14 @@ export default function MembersPage() {
 
                     {/* Status Tag */}
                     <td className="py-2.5 px-3">
-                      {isFrozen ? (
+                      {member.blacklisted || member.status === 'blacklisted' ? (
+                        <span className="tag-pill tag-risk">BLOCKED</span>
+                      ) : isFrozen ? (
                         <span className="tag-pill border-[#38BDF8]/40 bg-[#38BDF8]/15 text-[#38BDF8]">FROZEN</span>
                       ) : isExpiring ? (
                         <span className="tag-pill tag-warn">EXPIRING</span>
                       ) : isInactive ? (
-                        <span className="tag-pill tag-risk">AT RISK</span>
+                        <span className="tag-pill border-white/15 bg-white/5 text-[var(--muted)]">EXPIRED</span>
                       ) : isGrace ? (
                         <span className="tag-pill tag-warn">DUES</span>
                       ) : (

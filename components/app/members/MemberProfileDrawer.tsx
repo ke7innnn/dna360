@@ -17,6 +17,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/app/ui/ta
 import RenewMemberModal from '@/components/app/members/RenewMemberModal'
 import { addStaffNote, blacklistMember, unblacklistMember } from '@/lib/members'
 import { formatINR } from '@/lib/gst'
+import { resolveEffectiveMembershipValueMinor } from '@/lib/plan-pricing'
 import { formatDateTime, getInitials } from '@/lib/utils'
 import type { Member, MemberStatus } from '@/types/member'
 import { toast } from '@/components/app/ui/toast'
@@ -110,7 +111,52 @@ export default function MemberProfileDrawer({
     emergency_contact_phone: null,
   }
   const consent = member.consent || { sms: true, email: true, whatsapp: false }
-  const staffNotes = member.staff_notes || []
+  const isFrozen = String(effectiveStatus || '').toLowerCase() === 'frozen'
+  const isPilatesMember = activeMemberships.some((m: any) =>
+    String(m.category || m.product_category || '').toLowerCase().includes('pilates') ||
+    /pilates/i.test(String(m.product_name || ''))
+  )
+  const pendingFreezeRequests: any[] = (remoteProfile?.freezeRequests || []).filter(
+    (fr: any) => String(fr.status || 'pending').toLowerCase() === 'pending'
+  )
+  const staffNotes = (() => {
+    const merged = new Map<string, any>()
+    for (const n of member.staff_notes || []) if (n?.id) merged.set(n.id, n)
+    for (const n of remoteProfile?.staffNotes || []) if (n?.id) merged.set(n.id, n)
+    return Array.from(merged.values()).sort(
+      (a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime()
+    )
+  })()
+
+  const handleUnfreezeMember = async () => {
+    const res = await fetch('/api/member/profile', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ memberId: member.id, action: 'UNFREEZE_MEMBER' }),
+    }).catch(() => null)
+    if (!res?.ok) {
+      const err = await res?.json().catch(() => null)
+      toast.error(err?.error || 'Could not unfreeze member.')
+      return
+    }
+    toast.success(`${member.name} unfrozen — door access restored`)
+    if (onMemberUpdated) onMemberUpdated()
+  }
+
+  const handleFreezeDecision = async (requestId: string, decision: 'APPROVE_FREEZE' | 'REJECT_FREEZE') => {
+    const res = await fetch('/api/member/profile', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ memberId: member.id, action: decision, requestId }),
+    }).catch(() => null)
+    if (!res?.ok) {
+      const err = await res?.json().catch(() => null)
+      toast.error(err?.error || 'Could not update freeze request.')
+      return
+    }
+    toast.success(decision === 'APPROVE_FREEZE' ? 'Freeze request approved' : 'Freeze request rejected')
+    if (onMemberUpdated) onMemberUpdated()
+  }
 
   const handleAddNote = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -254,7 +300,19 @@ export default function MemberProfileDrawer({
                 Renew Plan
               </Button>
 
-              {onFreeze && !isBlocked && (
+              {isFrozen && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleUnfreezeMember}
+                  className="border-[#38BDF8] text-[#38BDF8] hover:bg-[#38BDF8]/10"
+                  icon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                >
+                  Unfreeze
+                </Button>
+              )}
+
+              {onFreeze && !isBlocked && !isFrozen && (
                 <Button
                   variant="secondary"
                   size="sm"
@@ -309,6 +367,36 @@ export default function MemberProfileDrawer({
             </div>
           )}
 
+          {/* Pending Member Freeze Requests */}
+          {pendingFreezeRequests.length > 0 && (
+            <div className="p-3.5 rounded-[var(--r-sm)] bg-[#38BDF8]/10 border border-[#38BDF8]/30 text-xs space-y-2">
+              <strong className="font-semibold text-white block">
+                Pending Freeze Request ({pendingFreezeRequests.length})
+              </strong>
+              {pendingFreezeRequests.map((fr: any) => (
+                <div key={fr.id} className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-white/10">
+                  <span className="text-[var(--ink-2)]">
+                    {fr.days || fr.durationDays || '—'} days · {fr.reason || 'Member request'}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => handleFreezeDecision(fr.id, 'APPROVE_FREEZE')}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-semibold cursor-pointer"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      onClick={() => handleFreezeDecision(fr.id, 'REJECT_FREEZE')}
+                      className="px-2.5 py-1 rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/30 font-semibold cursor-pointer"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Special Inclusions Alert Banner */}
           {effectiveSpecialInclusions && (
             <div className="p-3.5 rounded-[var(--r-sm)] bg-[var(--accent-soft)] border border-[rgba(59,130,246,0.30)] text-xs text-[var(--accent)] flex items-start gap-2.5">
@@ -347,16 +435,22 @@ export default function MemberProfileDrawer({
                     {effectiveCheckIns}
                   </span>
                 </div>
-                <div className="p-3.5 rounded-[var(--r-md)] bg-[var(--surface-2)] border border-[var(--line)] text-center">
-                  <span className="font-data text-[10px] uppercase tracking-[0.14em] text-[var(--muted)] block">Pilates Credits</span>
-                  <span className="font-data text-lg font-bold text-[var(--accent)] mt-1 block tabular-nums">
-                    {effectiveCredits} / 2
-                  </span>
-                </div>
+                {isPilatesMember && (
+                  <div className="p-3.5 rounded-[var(--r-md)] bg-[var(--surface-2)] border border-[var(--line)] text-center">
+                    <span className="font-data text-[10px] uppercase tracking-[0.14em] text-[var(--muted)] block">Pilates Credits</span>
+                    <span className="font-data text-lg font-bold text-[var(--accent)] mt-1 block tabular-nums">
+                      {effectiveCredits} / 2
+                    </span>
+                  </div>
+                )}
                 <div className="p-3.5 rounded-[var(--r-md)] bg-[var(--surface-2)] border border-[var(--line)] text-center">
                   <span className="font-data text-[10px] uppercase tracking-[0.14em] text-[var(--muted)] block">Lifetime Value</span>
                   <span className="font-data text-sm font-bold text-[var(--ink)] mt-1.5 block tabular-nums">
-                    {formatINR(effectiveLtv)}
+                    {effectiveLtv > 0
+                      ? formatINR(effectiveLtv)
+                      : activeMemberships[0]
+                      ? `Est. ${formatINR(resolveEffectiveMembershipValueMinor(activeMemberships[0]).amountMinor)}`
+                      : '—'}
                   </span>
                 </div>
               </div>
@@ -435,7 +529,14 @@ export default function MemberProfileDrawer({
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-[var(--line)] text-xs">
                     <div>
                       <span className="font-data text-[10px] text-[var(--muted)] block">Tariff:</span>
-                      <span className="font-data font-bold text-[var(--ink)] tabular-nums">{formatINR(pkg.amount_paid || 0)}</span>
+                      <span className="font-data font-bold text-[var(--ink)] tabular-nums">
+                        {(() => {
+                          const eff = resolveEffectiveMembershipValueMinor(pkg)
+                          return eff.isEstimated
+                            ? `Est. ${formatINR(eff.amountMinor)}`
+                            : formatINR(eff.amountMinor)
+                        })()}
+                      </span>
                     </div>
                     <div>
                       <span className="font-data text-[10px] text-[var(--muted)] block">Started:</span>

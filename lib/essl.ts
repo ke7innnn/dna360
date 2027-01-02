@@ -40,7 +40,7 @@ export const DEFAULT_ESSL_CONFIG: EsslConfig = {
   username: process.env.ESSL_API_USERNAME || 'admin',
   password: process.env.ESSL_API_PASSWORD || '',
   deviceCode: process.env.ESSL_DEVICE_CODE || 'SDE7261100390',
-  secondaryDeviceCode: process.env.ESSL_SECONDARY_DEVICE_CODE || 'ESSL_POWAI_STEAM_02',
+  secondaryDeviceCode: process.env.ESSL_SECONDARY_DEVICE_CODE || '',
   locationCode: process.env.ESSL_LOCATION_CODE || 'POWAI',
   webhookSecret: process.env.ESSL_WEBHOOK_SECRET || 'dna360_essl_powai_webhook_key_2026',
   relayUnlockSeconds: 5,

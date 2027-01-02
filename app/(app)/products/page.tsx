@@ -93,6 +93,25 @@ export default function ProductsPage() {
   const [createModalOpen, setCreateModalOpen] = useState(false)
   const [showPendingBanner, setShowPendingBanner] = useState(true)
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [subCountsByProduct, setSubCountsByProduct] = useState<Record<string, { valid: number; bookValueMinor?: number }>>({})
+
+  useEffect(() => {
+    fetch('/api/plans/stats', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.packages)) {
+          const m: Record<string, { valid: number; bookValueMinor?: number }> = {}
+          for (const p of data.packages) {
+            m[p.canonicalProductId] = {
+              valid: (p.activeMembers || 0) + (p.expiringMembers || 0),
+              bookValueMinor: p.bookValueMinor,
+            }
+          }
+          setSubCountsByProduct(m)
+        }
+      })
+      .catch(() => null)
+  }, [])
 
   // Form State for Adding New SKU
   const [name, setName] = useState('')
@@ -723,6 +742,21 @@ export default function ProductsPage() {
                     <span>Taxable: {formatINR(gst.taxable)}</span>
                     <span className="text-[var(--accent)]">GST: {formatINR(gst.totalTax)}</span>
                   </div>
+                  {subCountsByProduct[prod.id]?.valid > 0 && (
+                    <div
+                      className="flex justify-between items-center text-[10.5px] font-sans tabular-nums pt-1 border-t border-[var(--line-soft)] text-emerald-300 font-semibold"
+                      title={
+                        subCountsByProduct[prod.id]?.bookValueMinor
+                          ? `Active Book Value: ${formatINR(subCountsByProduct[prod.id].bookValueMinor!)}`
+                          : undefined
+                      }
+                    >
+                      <span>{subCountsByProduct[prod.id].valid} active subscribers</span>
+                      {subCountsByProduct[prod.id]?.bookValueMinor ? (
+                        <span>{formatINR(subCountsByProduct[prod.id].bookValueMinor!)}</span>
+                      ) : null}
+                    </div>
+                  )}
                 </div>
 
                 {/* Entitlement Chips */}
@@ -842,6 +876,18 @@ export default function ProductsPage() {
                       <Badge status="neutral" size="sm">
                         {CATEGORY_LABELS[prod.category] || prod.category}
                       </Badge>
+                      {subCountsByProduct[prod.id]?.valid > 0 && (
+                        <span
+                          className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold bg-emerald-500/10 text-emerald-300 border border-emerald-500/25 tabular-nums"
+                          title={
+                            subCountsByProduct[prod.id]?.bookValueMinor
+                              ? `Active Book Value: ${formatINR(subCountsByProduct[prod.id].bookValueMinor!)}`
+                              : undefined
+                          }
+                        >
+                          {subCountsByProduct[prod.id].valid} live
+                        </span>
+                      )}
                     </td>
                     <td className="px-5 py-3 text-right font-sans font-bold text-[13.5px] text-[var(--ink)] tabular-nums">
                       {formatINR(prod.list_price)}

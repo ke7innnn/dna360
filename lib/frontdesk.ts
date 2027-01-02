@@ -500,21 +500,22 @@ export function closeShiftHandover(
     const shiftId = arg1
     const index = shifts.findIndex(s => s.id === shiftId)
     if (index === -1) {
+      const opening = 0
       const fallback: CashShiftHandover = {
         id: shiftId,
         branchId: 'pow',
         branchName: 'Powai',
         shiftType: 'Morning',
-        staffId: 'usr_fd_01',
+        staffId: 'usr_staff',
         staffName: arg2?.staffName || 'Front Desk',
         openedAt: new Date().toISOString(),
         closedAt: new Date().toISOString(),
-        openingFloatMinor: 500000,
-        cashSalesMinor: 1820000,
-        pettyCashOutflowsMinor: 40000,
-        expectedCashMinor: 2280000,
-        actualCashCountedMinor: arg2?.actualCashCountedMinor || 2280000,
-        discrepancyMinor: 0,
+        openingFloatMinor: opening,
+        cashSalesMinor: 0,
+        pettyCashOutflowsMinor: 0,
+        expectedCashMinor: opening,
+        actualCashCountedMinor: arg2?.actualCashCountedMinor || 0,
+        discrepancyMinor: (arg2?.actualCashCountedMinor || 0) - opening,
         notes: arg2?.notes,
         status: 'closed',
       }

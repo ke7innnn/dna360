@@ -76,19 +76,26 @@ export async function GET(req: NextRequest) {
             status: { in: ['paid', 'partially_paid'] },
             ...(monthFilter ? { issueDate: { startsWith: monthFilter } } : {}),
           },
+          include: {
+            member: { select: { specialInclusions: true } },
+          },
           orderBy: { issueDate: 'desc' },
           take: 10000,
         })
-        invoices = dbInvoices.map(i => ({
-          invoiceNumber: i.invoiceNumber,
-          issueDate: i.issueDate,
-          memberName: i.memberName,
-          grandTotalMinor: Number(i.grandTotalMinor || 0),
-          taxableMinor: Number(i.taxableMinor || 0),
-          cgstMinor: Number(i.cgstMinor || 0),
-          sgstMinor: Number(i.sgstMinor || 0),
-          status: i.status,
-        })) as any
+        invoices = dbInvoices.map(i => {
+          const gstinMatch = String(i.member?.specialInclusions || '').match(/GSTIN:\s*([0-9A-Z]{15})/i)
+          return {
+            invoiceNumber: i.invoiceNumber,
+            issueDate: i.issueDate,
+            memberName: i.memberName,
+            memberGstin: gstinMatch ? gstinMatch[1].toUpperCase() : 'URP',
+            grandTotalMinor: Number(i.grandTotalMinor || 0),
+            taxableMinor: Number(i.taxableMinor || 0),
+            cgstMinor: Number(i.cgstMinor || 0),
+            sgstMinor: Number(i.sgstMinor || 0),
+            status: i.status,
+          }
+        }) as any
       } catch {
         // fallback
       }
@@ -135,7 +142,7 @@ export async function GET(req: NextRequest) {
         sanitizeCsvField(inv.invoiceNumber),
         sanitizeCsvField(inv.issueDate),
         sanitizeCsvField(inv.memberName || 'Cash Customer'),
-        sanitizeCsvField('URP'),
+        sanitizeCsvField((inv as any).memberGstin || 'URP'),
         sanitizeCsvField('27-Maharashtra'),
         sanitizeCsvField(is18 ? '998361' : '999723'),
         sanitizeCsvField(is18 ? '18.0%' : '5.0%'),

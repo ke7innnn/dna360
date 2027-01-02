@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useMemo } from 'react'
 import {
   User, Mail, Phone, Calendar, ShieldCheck, HeartPulse,
   CreditCard, CheckCircle, ArrowRight, ArrowLeft, Sparkles, Building2,
@@ -10,20 +10,32 @@ import { Button } from '@/components/app/ui/button'
 import { Input } from '@/components/app/ui/input'
 import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from '@/components/app/ui/select'
 import { formatINR, backCalculateGst } from '@/lib/gst'
-import { createMember } from '@/lib/members'
+import { createMember, syncMembersFromRemote } from '@/lib/members'
 import { getNextInvoiceNumber, recordMembershipInvoice } from '@/lib/billing'
+import { getProducts } from '@/lib/products'
+import { toLocalDateStr, localDateOffset } from '@/lib/dates'
+import { deriveHappyHoursWindow } from '@/lib/live-status'
 import { openRazorpayCheckout } from '@/lib/razorpay'
+import { useAuth } from '@/context/AuthContext'
 import type { Member, IdDocumentType } from '@/types/member'
 import { toast } from '@/components/app/ui/toast'
 import { cn } from '@/lib/utils'
 
-const ONBOARDING_PACKAGES = [
-  { id: 'prod_001', name: 'Annual Gym Membership Package 1', durationMonths: 12, validityDays: 365, priceInclusiveMinor: 4350000, category: 'gym_membership', description: 'Full Gym Floor & Cardio access, Steam & Locker' },
-  { id: 'prod_002', name: 'Annual Gym — Ice Bath Included', durationMonths: 12, validityDays: 365, priceInclusiveMinor: 5500000, category: 'gym_membership', description: 'Gym Floor + Ice Bath recovery sessions' },
-  { id: 'prod_003', name: 'Annual Gym — All Activities', durationMonths: 12, validityDays: 365, priceInclusiveMinor: 6549900, category: 'gym_membership', description: 'Gym Floor + All 7 Group Activities (Yoga, MMA, Spinning, etc.)' },
-  { id: 'prod_004', name: 'Annual Happy Hours Gym Membership', durationMonths: 12, validityDays: 365, priceInclusiveMinor: 2999900, category: 'gym_membership', description: 'Gym Floor access restricted to 12:00–15:30' },
-  { id: 'prod_029', name: 'Reformer Pilates — 36 Sessions (3 Months)', durationMonths: 3, validityDays: 90, priceInclusiveMinor: 4463700, category: 'reformer_pilates', description: '36 Group Reformer Pilates sessions (MWF/TThSat)' },
-  { id: 'prod_day_pass', name: 'Gym Day Pass', durationMonths: 0, validityDays: 1, priceInclusiveMinor: 145000, category: 'day_pass', description: '1-Day All Access Gym Floor Pass' },
+const FEATURED_PRODUCT_IDS = [
+  'prod_001',
+  'prod_002',
+  'prod_003',
+  'prod_004',
+  'prod_gym_6m',
+  'prod_gym_3m',
+  'prod_gym_1m',
+  'prod_gym_15d',
+  'prod_034',
+  'prod_100',
+  'prod_099',
+  'prod_fitzone_45',
+  'prod_008',
+  'prod_005',
 ]
 
 export default function MemberOnboardingModal({
@@ -61,20 +73,40 @@ export default function MemberOnboardingModal({
   const [consentEmail, setConsentEmail] = useState(true)
   const [consentWhatsapp, setConsentWhatsapp] = useState(false)
 
+  const { user } = useAuth()
   // Step 3: Plan & Payment
   const [selectedPlanId, setSelectedPlanId] = useState('prod_001')
   const [discountMinor, setDiscountMinor] = useState(0)
   const [paymentMode, setPaymentMode] = useState<'UPI' | 'Card' | 'Cash' | 'NetBanking'>('UPI')
-  const [salesRep, setSalesRep] = useState('Rajesh Poojary')
+  const [salesRep, setSalesRep] = useState(user?.name || 'Front Desk')
 
   // Result
   const [createdMember, setCreatedMember] = useState<Member | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const selectedPlan = ONBOARDING_PACKAGES.find((p) => p.id === selectedPlanId) || ONBOARDING_PACKAGES[0]
-  const grossInclusiveMinor = selectedPlan.priceInclusiveMinor
+  const onboardingPackages = useMemo(() => {
+    const active = getProducts({ active: true })
+    const featured = FEATURED_PRODUCT_IDS
+      .map((id) => active.find((p) => p.id === id))
+      .filter((p): p is NonNullable<typeof p> => Boolean(p))
+    const rest = active.filter((p) => !FEATURED_PRODUCT_IDS.includes(p.id))
+    return [...featured, ...rest].map((p) => ({
+      id: p.id,
+      name: p.name,
+      validityDays: p.validity_days || 365,
+      priceInclusiveMinor: p.list_price,
+      category: p.category,
+      sessionCount: p.session_count,
+      taxRate: p.tax_rate ?? 0.05,
+      sacCode: p.sac_code || '999723',
+      description: p.description || `${p.validity_days || 365} days validity${p.session_count ? ` · ${p.session_count} sessions` : ''}`,
+    }))
+  }, [open])
+
+  const selectedPlan = onboardingPackages.find((p) => p.id === selectedPlanId) || onboardingPackages[0]
+  const grossInclusiveMinor = selectedPlan?.priceInclusiveMinor || 0
   const netInclusiveMinor = Math.max(0, grossInclusiveMinor - discountMinor)
-  const gst = backCalculateGst(netInclusiveMinor, 0.05)
+  const gst = backCalculateGst(netInclusiveMinor, selectedPlan?.taxRate ?? 0.05)
 
   const [loading, setLoading] = useState(false)
 
@@ -90,15 +122,14 @@ export default function MemberOnboardingModal({
   const executeCompleteOnboarding = (
     paymentRef?: string,
     chosenMode?: string,
-    existingInvoice?: { id: string; invoiceNumber: string; memberId?: string }
+    existingInvoice?: { id: string; invoiceNumber: string; memberId?: string },
+    skipRemoteMemberCreate = false
   ) => {
-    const todayStr = new Date().toISOString().slice(0, 10)
-    const endDateObj = new Date()
-    endDateObj.setDate(endDateObj.getDate() + selectedPlan.validityDays)
-    const expiryDate = endDateObj.toISOString().slice(0, 10)
+    const todayStr = toLocalDateStr()
+    const expiryDate = localDateOffset(selectedPlan.validityDays)
     const invoiceNumber = existingInvoice?.invoiceNumber || getNextInvoiceNumber()
 
-    const member = createMember({
+    const memberPayload: Omit<Member, 'id' | 'member_code' | 'joined_date' | 'attendance_streak' | 'total_check_ins' | 'last_visit_at' | 'lifetime_value'> & { id?: string } = {
       id: existingInvoice?.memberId || undefined,
       first_name: firstName.trim(),
       last_name: lastName.trim(),
@@ -140,16 +171,16 @@ export default function MemberOnboardingModal({
           discount_amount: discountMinor,
           discount_reason: discountMinor > 0 ? 'Onboarding Discount' : null,
           discount_approved_by: null,
-          tax_rate: 0.05,
+          tax_rate: selectedPlan.taxRate ?? 0.05,
           status: 'active',
           invoice_id: existingInvoice?.id || `inv_${Date.now()}`,
           invoice_number: invoiceNumber,
-          sales_rep_id: 'usr_fc_01',
+          sales_rep_id: user?.id || 'usr_staff',
           sales_rep_name: salesRep,
-          sessions_total: selectedPlan.category === 'reformer_pilates' ? 36 : null,
+          sessions_total: selectedPlan.sessionCount ?? null,
           sessions_consumed: 0,
-          sessions_remaining: selectedPlan.category === 'reformer_pilates' ? 36 : null,
-          access_window: selectedPlan.name.includes('Happy Hours') ? { start: '12:00', end: '15:30' } : null,
+          sessions_remaining: selectedPlan.sessionCount ?? null,
+          access_window: deriveHappyHoursWindow(selectedPlan.name, selectedPlan.category),
           void_reason: null,
           voided_by: null,
           voided_at: null,
@@ -163,15 +194,15 @@ export default function MemberOnboardingModal({
       staff_notes: [
         {
           id: `sn_onb_${Date.now()}`,
-          authorId: 'usr_fc_01',
+          authorId: user?.id || 'usr_staff',
           authorName: salesRep,
-          authorRole: 'Fitness Consultant',
+          authorRole: user?.role?.name || 'Staff',
           timestamp: new Date().toISOString(),
           content: `Onboarded with ${selectedPlan.name}. Invoice: ${invoiceNumber}${paymentRef ? ` (Razorpay Ref: ${paymentRef})` : ''}`,
           type: 'general',
         },
       ],
-      tags: ['New Member', selectedPlan.category === 'gym_membership' ? 'Gym Tier' : 'Pilates Tier'],
+      tags: ['New Member', selectedPlan.category === 'gym_membership' ? 'Gym Tier' : selectedPlan.category],
       blacklisted: false,
       blacklist_reason: null,
       blacklisted_by: null,
@@ -184,46 +215,67 @@ export default function MemberOnboardingModal({
       adjustment_credits_remaining: selectedPlan.category === 'reformer_pilates' ? 2 : 0,
       assigned_trainer_id: null,
       assigned_trainer_name: null,
-    })
+    }
 
-    // Issue legal GST Tax Invoice & ledger entry (unless settling an already-issued pending Razorpay invoice)
+    const member = skipRemoteMemberCreate
+      ? ({
+          ...memberPayload,
+          id: existingInvoice?.memberId || `mem_${Date.now()}`,
+          member_code: `DNA-POW-${String(Date.now()).slice(-4)}`,
+          joined_date: todayStr,
+          attendance_streak: 0,
+          total_check_ins: 0,
+          last_visit_at: null,
+          lifetime_value: netInclusiveMinor,
+        } as Member)
+      : createMember(memberPayload)
+
     try {
       const validPaymentMethod = (chosenMode as any) || (paymentRef ? 'UPI' : paymentMode)
-      if (existingInvoice) {
-        const { getStoredInvoices, saveInvoices } = require('@/lib/billing')
-        const all = getStoredInvoices()
-        const idx = all.findIndex((inv: any) => inv.id === existingInvoice.id)
-        if (idx >= 0) {
-          all[idx].memberId = member.id
-          all[idx].memberName = member.name
-          all[idx].memberPhone = member.phone
-          all[idx].memberEmail = member.email || undefined
-          all[idx].status = 'paid'
-          all[idx].paidAmountMinor = netInclusiveMinor
-          all[idx].dueAmountMinor = 0
-          all[idx].payments = [
-            {
-              id: `pay_${Date.now()}`,
-              mode: validPaymentMethod,
-              amountMinor: netInclusiveMinor,
-              transactionRef: paymentRef,
-              recordedAt: new Date().toISOString(),
-            },
-          ]
-          saveInvoices(all)
+      if (!skipRemoteMemberCreate) {
+        if (existingInvoice) {
+          const { getStoredInvoices, saveInvoices } = require('@/lib/billing')
+          const all = getStoredInvoices()
+          const idx = all.findIndex((inv: any) => inv.id === existingInvoice.id)
+          if (idx >= 0) {
+            all[idx].memberId = member.id
+            all[idx].memberName = member.name
+            all[idx].memberPhone = member.phone
+            all[idx].memberEmail = member.email || undefined
+            all[idx].status = 'paid'
+            all[idx].paidAmountMinor = netInclusiveMinor
+            all[idx].dueAmountMinor = 0
+            all[idx].payments = [
+              {
+                id: `pay_${Date.now()}`,
+                mode: validPaymentMethod,
+                amountMinor: netInclusiveMinor,
+                transactionRef: paymentRef,
+                recordedAt: new Date().toISOString(),
+              },
+            ]
+            saveInvoices(all)
+          }
+        } else {
+          recordMembershipInvoice({
+            memberId: member.id,
+            memberName: member.name,
+            memberPhone: member.phone,
+            memberEmail: member.email || undefined,
+            productName: selectedPlan.name,
+            productId: selectedPlan.id,
+            sacCode: selectedPlan.sacCode,
+            taxRate: selectedPlan.taxRate,
+            discountMinor,
+            totalInclusiveMinor: netInclusiveMinor,
+            paymentMethod: validPaymentMethod,
+            invoiceNumber,
+            paymentReference: paymentRef,
+            salesRepId: user?.id || 'usr_staff',
+            salesRepName: salesRep,
+            createdBy: { id: user?.id || 'usr_staff', name: salesRep, role: user?.role?.name || 'Staff' },
+          })
         }
-      } else {
-        recordMembershipInvoice({
-          memberId: member.id,
-          memberName: member.name,
-          memberPhone: member.phone,
-          memberEmail: member.email || undefined,
-          productName: selectedPlan.name,
-          totalInclusiveMinor: netInclusiveMinor,
-          paymentMethod: validPaymentMethod,
-          invoiceNumber,
-          paymentReference: paymentRef,
-        })
       }
     } catch (invErr) {
       console.error('Failed to issue billing tax invoice for new onboarding:', invErr)
@@ -242,29 +294,55 @@ export default function MemberOnboardingModal({
     setError(null)
     setLoading(true)
     try {
+      const todayStr = toLocalDateStr()
+      const stableMemberId = `mem_${Date.now()}`
+      const mRes = await fetch('/api/members', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: stableMemberId,
+          first_name: firstName.trim(),
+          last_name: lastName.trim(),
+          name: `${firstName.trim()} ${lastName.trim()}`,
+          email: email.trim() || null,
+          phone: phone.trim(),
+          gender,
+          dob,
+          status: 'inactive',
+          joined_date: todayStr,
+          special_inclusions: specialInclusions.trim() || null,
+          referred_by: referredBy.trim() || null,
+          active_memberships: [],
+        }),
+      })
+      const mData = await mRes.json().catch(() => ({}))
+      if (!mRes.ok) {
+        throw new Error(mData?.error || 'Could not register member before payment.')
+      }
+      const persistedMemberId = mData?.member?.id || stableMemberId
+
       const { buildLineItem, issueInvoice } = await import('@/lib/billing')
       const lineItem = buildLineItem({
         productId: selectedPlan.id,
         description: selectedPlan.name,
-        sacCode: '999723',
+        sacCode: selectedPlan.sacCode,
         unitPriceInclusiveMinor: selectedPlan.priceInclusiveMinor,
         quantity: 1,
         discountMinor: discountMinor,
-        taxRate: 0.05,
+        taxRate: selectedPlan.taxRate,
       })
 
-      const stableMemberId = `mem_${Date.now()}`
       const pendingInv = issueInvoice({
-        memberId: stableMemberId,
+        memberId: persistedMemberId,
         memberName: `${firstName.trim()} ${lastName.trim()}`,
         memberPhone: phone.trim(),
         memberEmail: email.trim() || undefined,
         items: [lineItem],
         payments: [],
-        salesRepId: 'usr_fc_01',
+        salesRepId: user?.id || 'usr_staff',
         salesRepName: salesRep || 'Front Desk',
         notes: `New Onboarding Razorpay Checkout: ${selectedPlan.name}`,
-        createdBy: { id: 'usr_staff', name: salesRep || 'Front Desk', role: 'Staff' },
+        createdBy: { id: user?.id || 'usr_staff', name: salesRep || 'Front Desk', role: user?.role?.name || 'Staff' },
       })
 
       const res = await fetch('/api/razorpay/create-order', {
@@ -313,11 +391,19 @@ export default function MemberOnboardingModal({
             })
             return
           }
-          executeCompleteOnboarding(paymentData.razorpay_payment_id, 'UPI', {
-            id: pendingInv.id,
-            invoiceNumber: pendingInv.invoiceNumber,
-            memberId: stableMemberId,
-          })
+          await syncMembersFromRemote(true).catch(() => null)
+          window.dispatchEvent(new Event('dna360_invoices_updated'))
+          window.dispatchEvent(new Event('dna360_members_updated'))
+          executeCompleteOnboarding(
+            paymentData.razorpay_payment_id,
+            'UPI',
+            {
+              id: pendingInv.id,
+              invoiceNumber: pendingInv.invoiceNumber,
+              memberId: persistedMemberId,
+            },
+            true
+          )
           toast.success('Razorpay Payment Verified', {
             description: `Payment ID: ${paymentData.razorpay_payment_id}`,
           })
@@ -568,7 +654,7 @@ export default function MemberOnboardingModal({
             <div className="flex items-center gap-3 sm:gap-6 flex-wrap">
               <label className="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" checked={consentSms} onChange={(e) => setConsentSms(e.target.checked)} className="rounded" />
-                <span>SMS Alerts (100% reach)</span>
+                <span>SMS Alerts</span>
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" checked={consentEmail} onChange={(e) => setConsentEmail(e.target.checked)} className="rounded" />
@@ -602,7 +688,7 @@ export default function MemberOnboardingModal({
             <Select value={selectedPlanId} onValueChange={setSelectedPlanId}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
-                {ONBOARDING_PACKAGES.map((plan) => (
+                {onboardingPackages.map((plan) => (
                   <SelectItem key={plan.id} value={plan.id}>
                     {plan.name} — {formatINR(plan.priceInclusiveMinor)}
                   </SelectItem>

@@ -160,9 +160,30 @@ function NotificationMenu() {
   const [unreadCount, setUnreadCount] = useState(0)
 
   const loadNotifications = () => {
-    const list = getInAppNotifications(user?.id)
-    setNotifications(list.slice(0, 15))
+    const localList = getInAppNotifications(user?.id)
+    setNotifications(localList.slice(0, 15))
     setUnreadCount(getUnreadCount(user?.id))
+    if (user && user.type !== 'MEMBER') {
+      fetch('/api/notifications', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (Array.isArray(data?.notifications) && data.notifications.length > 0) {
+            const mapped = data.notifications.map((n: any) => ({
+              id: n.id,
+              title: n.title,
+              message: n.message,
+              type: n.type === 'warning' ? 'warning' : n.type === 'success' ? 'success' : 'info',
+              link: n.href,
+              timestamp: n.createdAt,
+              read: false,
+            }))
+            const merged = [...mapped, ...localList].slice(0, 20)
+            setNotifications(merged as any)
+            setUnreadCount(mapped.length + getUnreadCount(user?.id))
+          }
+        })
+        .catch(() => null)
+    }
   }
 
   useEffect(() => {

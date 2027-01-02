@@ -14,6 +14,7 @@ import {
 import { Modal } from '@/components/app/ui/modal'
 import { Button } from '@/components/app/ui/button'
 import { getStoredMembers } from '@/lib/members'
+import type { Member } from '@/types/member'
 import { getInitials } from '@/lib/utils'
 import { toast } from '@/components/app/ui/toast'
 import { openExternalUrl } from '@/lib/mobile-links'
@@ -63,9 +64,11 @@ export function getTodaysBirthdays(membersInput?: ReturnType<typeof getStoredMem
 export default function BirthdayReminderModal({
   open,
   onOpenChange,
+  members: externalMembers,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  members?: Member[]
 }) {
   const [membersTick, setMembersTick] = useState(0)
   useEffect(() => {
@@ -76,7 +79,10 @@ export default function BirthdayReminderModal({
     window.addEventListener('dna360_members_updated', onMembersUpdated)
     return () => window.removeEventListener('dna360_members_updated', onMembersUpdated)
   }, [])
-  const members = useMemo(() => getStoredMembers(), [membersTick])
+  const members = useMemo(
+    () => externalMembers ?? getStoredMembers(),
+    [externalMembers, membersTick]
+  )
 
   const now = useMemo(() => new Date(), [])
   const targetMonth = String(now.getMonth() + 1).padStart(2, '0')

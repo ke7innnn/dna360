@@ -18,6 +18,7 @@ import type {
   LeadActivity,
 } from '@/types/leads'
 import { logAuditEvent } from '@/lib/audit'
+import { toLocalDateStr } from '@/lib/dates'
 import { createMember } from '@/lib/members'
 import { createInAppNotification } from '@/lib/notifications'
 
@@ -108,7 +109,11 @@ export function getCrmKpis(): CrmKpis {
     .filter(l => l.stage !== 'converted' && l.stage !== 'lost')
     .reduce((acc, l) => acc + l.expectedDealValueMinor, 0)
 
-  const todayStr = new Date().toISOString().slice(0, 10)
+  const activePipelineCount = leads.filter(
+    l => l.stage !== 'converted' && l.stage !== 'lost'
+  ).length
+
+  const todayStr = toLocalDateStr()
   const overdueCount = leads.filter(
     l => l.nextFollowUpDate && l.nextFollowUpDate < todayStr && l.stage !== 'converted' && l.stage !== 'lost'
   ).length
@@ -121,10 +126,10 @@ export function getCrmKpis(): CrmKpis {
   ).length
 
   return {
-    totalLeadsMtd: total,
+    totalLeadsMtd: activePipelineCount,
     pipelineValueMinor: pipelineValue,
     conversionRatePct: total > 0 ? Math.round((converted / total) * 100) : 0,
-    avgDaysToClose: 4,
+    avgDaysToClose: 0,
     overdueFollowUps: overdueCount,
     trialsThisWeek,
   }

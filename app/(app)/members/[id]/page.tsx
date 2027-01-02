@@ -22,6 +22,7 @@ import { openExternalUrl } from '@/lib/mobile-links'
 import { getMemberById, addStaffNote } from '@/lib/members'
 import { useRealtimeSync } from '@/hooks/useRealtimeSync'
 import { formatINR } from '@/lib/gst'
+import { resolveEffectiveMembershipValueMinor } from '@/lib/plan-pricing'
 import { formatDateTime, getInitials } from '@/lib/utils'
 import type { Member, MemberStatus } from '@/types/member'
 import { toast } from '@/components/app/ui/toast'
@@ -211,17 +212,27 @@ export default function MemberDetailPage() {
 
   const currentStatus = statusMap[member.status] || { status: 'neutral', label: member.status }
 
-  const handleAddNote = (e: React.FormEvent) => {
+  const handleAddNote = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!newNoteContent.trim()) return
-
+    const content = newNoteContent.trim()
     addStaffNote(member.id, {
-      authorId: 'usr_staff',
-      authorName: 'Front Desk Staff',
-      authorRole: 'Fitness Consultant',
-      content: newNoteContent.trim(),
+      authorId: user?.id || 'usr_staff',
+      authorName: user?.name || 'Staff',
+      authorRole: user?.role?.name || 'Staff',
+      content,
       type: newNoteType,
     })
+    await fetch('/api/member/profile', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        memberId: member.id,
+        action: 'ADD_STAFF_NOTE',
+        content,
+        type: newNoteType,
+      }),
+    }).catch(() => null)
 
     setNewNoteContent('')
     toast.success('Staff note recorded')
@@ -407,7 +418,12 @@ export default function MemberDetailPage() {
                         </div>
                         <div>
                           <span className="text-[var(--app-text-muted)] block">Amount (GST Inc):</span>
-                          <span className="font-mono font-bold">{formatINR(ms.amount_paid)}</span>
+                          <span className="font-mono font-bold">
+                            {(() => {
+                              const eff = resolveEffectiveMembershipValueMinor(ms)
+                              return eff.isEstimated ? `Est. ${formatINR(eff.amountMinor)}` : formatINR(eff.amountMinor)
+                            })()}
+                          </span>
                         </div>
                       </div>
                       {ms.sessions_total !== null && (
@@ -430,12 +446,12 @@ export default function MemberDetailPage() {
                 <h3 className="font-semibold text-sm text-[var(--app-text-primary)] mb-4">Contact & Channels</h3>
                 <div className="space-y-3 text-xs">
                   <div>
-                    <span className="text-[var(--app-text-muted)] block">Phone (100% Reach):</span>
+                    <span className="text-[var(--app-text-muted)] block">Phone:</span>
                     <span className="font-mono font-semibold">{member.phone}</span>
                   </div>
                   <div>
                     <span className="text-[var(--app-text-muted)] block">Email:</span>
-                    <span>{member.email || <span className="text-[var(--app-text-muted)] italic">Not registered (7% base)</span>}</span>
+                    <span>{member.email || <span className="text-[var(--app-text-muted)] italic">Not registered</span>}</span>
                   </div>
                   <div className="pt-2 border-t border-[var(--app-glass-border)] space-y-1">
                     <span className="text-[var(--app-text-muted)] block">Marketing Consent:</span>

@@ -37,11 +37,7 @@ export const SEEDED_TRAINERS = [
   { id: 'usr_staff_07', name: 'Aditya Sarmalkar', role: 'Personal Trainer & Strength Coach', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'premium' },
   { id: 'usr_staff_08', name: 'Vaibhav Gawade', role: 'Hypertrophy & CPR Specialist (K11)', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'premium' },
   { id: 'usr_staff_09', name: 'Hussain Ansari', role: 'Functional & Mobility Coach', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'premium' },
-  { id: 'usr_tr_03', name: 'Hemant Shirke', role: 'Reformer Pilates & Power Yoga Lead (K11/ACSM)', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'elite' },
-  { id: 'usr_tr_04', name: 'Zeebran Shaikh', role: 'Functional & Strength Coach (PEFSA/IFSA)', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'elite' },
-  { id: 'usr_tr_05', name: 'Afzal Shah', role: 'Certified Personal Trainer & Sports Nutrition (ACSM)', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'elite' },
-  { id: 'usr_tr_06', name: 'Kunal Chavan', role: 'Sports Nutritionist & CPT (K11/ACSM)', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'elite' },
-  { id: 'usr_tr_07', name: 'Mandar Shirke', role: 'FMS & Powerlifting Expert (K11/ACSM)', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'elite' },
+  { id: 'usr_staff_15', name: 'Liladhar', role: 'Sports & Recovery Masseur', phone: CLUB_WHATSAPP_DESK_PHONE, pt_tier: 'premium' },
 ]
 
 export const SEEDED_PT_CLIENTS: PTClient[] = [

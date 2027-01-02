@@ -92,25 +92,30 @@ export default function AttendancePage() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (Array.isArray(data?.devices) && data.devices.length > 0) {
-          setGates((prev) => {
-            const base = prev.length > 0 ? prev : getStoredGates()
-            return base.map((g, idx) => {
-              const dev = data.devices[idx]
-              if (!dev) return g
-              const mappedStatus =
+          setGates(
+            data.devices.map((dev: any, idx: number) => ({
+              id: dev.id || `gate_${idx + 1}`,
+              name: dev.name || `eSSL Turnstile ${idx + 1}`,
+              branchId: 'pow',
+              branchName: 'Powai Flagship',
+              serialNumber: dev.serialNumber || dev.deviceCode || '',
+              ipAddress: dev.ip || 'Cloud ADMS',
+              direction: 'bi-directional',
+              status:
                 dev.status === 'emergency_unlocked'
                   ? 'emergency_unlocked'
                   : dev.status === 'online'
                     ? 'online'
-                    : 'offline'
-              return { ...g, status: mappedStatus }
-            })
-          })
+                    : 'offline',
+              lastHeartbeat: dev.lastSeenAt || new Date().toISOString(),
+              activeTodayCount: 0,
+            }))
+          )
         } else {
-          setGates(getStoredGates())
+          setGates([])
         }
       })
-      .catch(() => setGates(getStoredGates()))
+      .catch(() => setGates([]))
   }, [search, decisionFilter, branchFilter])
 
   useEffect(() => {
@@ -119,7 +124,7 @@ export default function AttendancePage() {
   }, [refreshData])
 
   useRealtimeSync({
-    tables: ['AccessLog', 'Member'],
+    tables: ['CoachNote', 'Member'],
     onSync: () => {
       syncAccessLogsFromRemote().then(refreshData).catch(refreshData)
     },
@@ -332,7 +337,7 @@ export default function AttendancePage() {
               value={scanQuery}
               onChange={(e) => setScanQuery(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && scanQuery && handleSimulateScan(scanQuery)}
-              placeholder="Scan QR token, member code (DNA-2025-0001), or phone..."
+              placeholder="Scan QR token, member code (DNA-POW-0001), or phone..."
               className="w-full h-[40px] pl-10 pr-4 font-ui text-xs rounded-[var(--r-sm)] bg-[var(--bg-elev)] border border-[var(--line)] text-[var(--ink)] placeholder:text-[var(--muted-2)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)] outline-none"
             />
           </div>

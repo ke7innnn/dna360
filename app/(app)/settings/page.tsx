@@ -270,7 +270,7 @@ export default function SettingsPage() {
   const handleSaveEsslConfig = (e: React.FormEvent) => {
     e.preventDefault()
     saveEsslConfig(esslConfig)
-    toast.success('eSSL eBioServer-New Door Configuration Saved', {
+    toast.success('eSSL x 2008 Door Configuration Saved', {
       description: `Primary Device: ${esslConfig.deviceCode} (${esslConfig.locationCode})`,
     })
     refreshData()
@@ -290,13 +290,21 @@ export default function SettingsPage() {
         }),
       })
       const data = await res.json()
-      if (res.ok && data.success) {
+      if (res.ok && data.doorOnline && data.admsCommandId) {
         toast.success(`Door Unlock Pulse Sent (${esslConfig.deviceCode})`, {
-          description: data.soap?.resultText || 'DeviceCommand_UnlockDoor dispatched to eBioServer.',
+          description: `ADMS Command #${data.admsCommandId} queued — door unlocks on next 2s heartbeat.`,
+        })
+      } else if (res.ok && data.doorOnline && data.mode === 'LIVE_SOAP') {
+        toast.success(`Door Unlock Pulse Sent (${esslConfig.deviceCode})`, {
+          description: data.soap?.resultText || 'Live SOAP unlock dispatched.',
+        })
+      } else if (!data.doorOnline) {
+        toast.error(`eSSL Door Offline (${esslConfig.deviceCode})`, {
+          description: 'No recent ADMS heartbeat (>90s). Command was not queued to prevent delayed unattended unlock.',
         })
       } else {
         toast.error('Door Unlock Command Returned Warning', {
-          description: data.soap?.error || data.error || 'Verify eBioServer IP & credentials.',
+          description: data.soap?.error || data.error || 'Verify door connection & settings.',
         })
       }
     } catch (err: any) {
@@ -370,11 +378,16 @@ export default function SettingsPage() {
   }
 
   const handleRunMigration = (dryRunMode: boolean = isDryRun) => {
+    if (!migrationJson.trim()) {
+      toast.error('Please paste valid Gymex JSON rows before running migration.')
+      return
+    }
     try {
-      const parsed: GymexRawRow[] = migrationJson ? JSON.parse(migrationJson) : [
-        { first_name: 'Rohit', last_name: 'Verma', mobile: '9820088111', package_name: 'Annual Gym Membership Package 1', base_cost: 41428.57, sales_rep: 'Monica Picholla', gender: 'male', dob: '1990-04-12' },
-        { first_name: 'Anjali', last_name: 'Desai', mobile: '9820088222', package_name: 'Reformer Pilates — 36 Sessions', base_cost: 42511.43, sales_rep: 'Krish Rawat', gender: 'female', dob: '1994-08-20' },
-      ]
+      const parsed: GymexRawRow[] = JSON.parse(migrationJson)
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        toast.error('Migration payload must be a non-empty JSON array.')
+        return
+      }
 
       const rep = executeGymexMigration(parsed, dryRunMode)
       setMigrationReport(rep)
@@ -682,6 +695,21 @@ export default function SettingsPage() {
                     <option value="on_delivery">On Session Delivery</option>
                   </select>
                 </div>
+
+                <Input
+                  label="PT Commission Percentage (%)"
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={String(pendingConfig.pt_commission_pct ?? 40)}
+                  onChange={(e) =>
+                    setPendingConfig({
+                      ...pendingConfig,
+                      pt_commission_pct: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                    })
+                  }
+                  hint="Applied by PT Commission Ledger server-side"
+                />
               </div>
 
               <div className="flex justify-end pt-3 border-t border-[var(--line)]">

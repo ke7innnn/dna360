@@ -26,6 +26,7 @@ export async function GET(req: NextRequest) {
     const canViewFinanceOrDesk =
       canManageSettings ||
       requireCapability(session.user, 'revenue.view') ||
+      requireCapability(session.user, 'billing.view') ||
       requireCapability(session.user, 'checkin.operate')
 
     if (scope === 'all' || scope === 'config' || scope === 'products' || scope === 'roles' || scope === 'frontdesk') {

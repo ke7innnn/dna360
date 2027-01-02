@@ -25,6 +25,8 @@ import { SEEDED_TRAINERS } from '@/lib/trainers'
 import { getPendingConfig } from '@/lib/settings'
 import { openExternalUrl } from '@/lib/mobile-links'
 import { formatINR } from '@/lib/gst'
+import { toLocalDateStr, parseLocalDate } from '@/lib/dates'
+import { resolveEffectiveMembershipValueMinor, isPersonalTrainingMembership } from '@/lib/plan-pricing'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/app/ui/toast'
 import type { TaxInvoice } from '@/types/billing'
@@ -46,28 +48,71 @@ interface TrainerStat {
 export default function ReportsCenter({
   className,
   defaultTab = 'collection',
+  members: externalMembers,
+  invoices: externalInvoices,
 }: {
   className?: string
   defaultTab?: ReportTab
+  members?: Member[]
+  invoices?: TaxInvoice[]
 }) {
   const [activeTab, setActiveTab] = useState<ReportTab>(defaultTab)
   const [searchQuery, setSearchQuery] = useState('')
   const [dateFilter, setDateFilter] = useState('all') // 'all', 'today', 'this_month'
   const [renewalFilter, setRenewalFilter] = useState('all') // 'all', 'new', 'renewal'
+  const [includeAllActiveExpiry, setIncludeAllActiveExpiry] = useState(false)
 
   const [ptLogs, setPtLogs] = useState<any[]>([])
-  const invoices = getStoredInvoices()
-  const members = getStoredMembers()
+  const [remoteInvoices, setRemoteInvoices] = useState<any[] | null>(null)
+  const [remoteMembers, setRemoteMembers] = useState<Member[] | null>(null)
+  const [membersTick, setMembersTick] = useState(0)
   const cfg = getPendingConfig()
 
   useEffect(() => {
-    fetch('/api/pt-ledger')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (Array.isArray(data?.logs)) setPtLogs(data.logs)
-      })
-      .catch(() => null)
-  }, [])
+    const loadRemote = () => {
+      fetch('/api/pt-ledger')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (Array.isArray(data?.logs)) setPtLogs(data.logs)
+        })
+        .catch(() => null)
+      if (!externalInvoices) {
+        fetch('/api/members?includeInvoices=true')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (Array.isArray(data?.invoices)) setRemoteInvoices(data.invoices)
+          })
+          .catch(() => null)
+      }
+      if (!externalMembers) {
+        fetch('/api/members?limit=2000')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (Array.isArray(data?.members)) setRemoteMembers(data.members)
+          })
+          .catch(() => null)
+      }
+    }
+    loadRemote()
+    const onMem = () => setMembersTick((t) => t + 1)
+    window.addEventListener('dna360_members_updated', onMem)
+    window.addEventListener('dna360_invoices_updated', loadRemote)
+    return () => {
+      window.removeEventListener('dna360_members_updated', onMem)
+      window.removeEventListener('dna360_invoices_updated', loadRemote)
+    }
+  }, [externalInvoices, externalMembers])
+
+  const invoices = useMemo(
+    () => (externalInvoices ?? remoteInvoices ?? getStoredInvoices()) as any[],
+    [externalInvoices, remoteInvoices, membersTick]
+  )
+  const members = useMemo(
+    () => externalMembers ?? remoteMembers ?? getStoredMembers(),
+    [externalMembers, remoteMembers, membersTick]
+  )
+  const todayStr = toLocalDateStr()
+  const monthPrefix = todayStr.slice(0, 7)
 
   const trainerStats: TrainerStat[] = useMemo(() => {
     return SEEDED_TRAINERS.map((tr) => {
@@ -82,10 +127,9 @@ export default function ReportsCenter({
           (l.trainerName && l.trainerName.toLowerCase() === tr.name.toLowerCase())
       )
       const ptRevenue = assignedMembers.reduce((sum, m) => {
-        const ptMs = m.active_memberships?.find((ms) =>
-          ms.product_category?.includes('pt') || /pt|personal/i.test(ms.product_name || '')
-        )
-        return sum + (ptMs?.amount_paid || 0)
+        const ptMs = m.active_memberships?.find((ms) => isPersonalTrainingMembership(ms))
+        if (!ptMs) return sum
+        return sum + resolveEffectiveMembershipValueMinor(ptMs).amountMinor
       }, 0)
       const topPkg =
         assignedMembers
@@ -99,25 +143,24 @@ export default function ReportsCenter({
         sessionsDelivered: coachLogs.length,
         ptCollectionMinor: ptRevenue,
         topPackage: topPkg,
-        commissionPct: cfg.pt_commission_pct || 0,
+        commissionPct: cfg.pt_commission_basis ? cfg.pt_commission_pct || 0 : 0,
       }
     }).filter((s) => s.activeClientsCount > 0 || s.sessionsDelivered > 0)
-  }, [members, ptLogs, cfg.pt_commission_pct])
+  }, [members, ptLogs, cfg.pt_commission_pct, cfg.pt_commission_basis])
 
   // ─── 1. Collection Report Data ───
   const collectionRows = useMemo(() => {
-    return invoices.map((inv) => {
-      const primaryItem = inv.items[0] || {
-        description: 'Gym Membership Package',
+    return invoices.map((inv: any) => {
+      const primaryItem = inv.items?.[0] || {
+        description: inv.notes || 'Gym Membership Package',
         unitPriceInclusiveMinor: inv.grandTotalMinor,
         discountMinor: 0,
       }
       const isRenewal =
         inv.notes?.toLowerCase().includes('renewal') ||
         primaryItem.description.toLowerCase().includes('renewal') ||
-        inv.items.some((i) => i.productId.includes('ren'))
+        Boolean(inv.items?.some((i: any) => String(i.productId || '').includes('ren')))
 
-      const member = members.find((m) => m.id === inv.memberId)
       const activation = inv.activationDate || inv.issueDate
       const expiry = inv.expiryDate || '—'
 
@@ -126,20 +169,22 @@ export default function ReportsCenter({
         invoiceNumber: inv.invoiceNumber,
         billingDate: inv.issueDate,
         memberName: inv.memberName,
-        memberPhone: inv.memberPhone,
+        memberPhone: inv.memberPhone || '',
         membershipDetails: primaryItem.description,
         activationDate: activation,
         expiryDate: expiry,
-        amountMinor: inv.grandTotalMinor,
+        amountMinor: Number(inv.paidAmountMinor ?? inv.grandTotalMinor ?? 0),
         type: isRenewal ? 'Renewal' : 'New',
-        paymentMode: inv.payments[0]?.mode || 'UPI',
+        paymentMode: inv.payments?.[0]?.mode || 'UPI',
         status: inv.status,
       }
     })
-  }, [invoices, members])
+  }, [invoices])
 
   const filteredCollectionRows = useMemo(() => {
     return collectionRows.filter((row) => {
+      if (dateFilter === 'today' && row.billingDate !== todayStr) return false
+      if (dateFilter === 'this_month' && !String(row.billingDate || '').startsWith(monthPrefix)) return false
       if (renewalFilter !== 'all' && row.type.toLowerCase() !== renewalFilter) {
         return false
       }
@@ -154,24 +199,25 @@ export default function ReportsCenter({
       }
       return true
     })
-  }, [collectionRows, renewalFilter, searchQuery])
+  }, [collectionRows, renewalFilter, searchQuery, dateFilter, todayStr, monthPrefix])
 
-  // ─── 2. Expiry Report Data with Expected Payment Amount ───
+  // ─── 2. Expiry Report Data with Canonical Expected Payment Amount ───
   const expiryRows = useMemo(() => {
+    const todayMs = parseLocalDate(todayStr).getTime()
     return members
-      .filter((m) => m.status === 'expiring_soon' || m.status === 'grace_period' || m.status === 'active')
+      .filter((m) =>
+        includeAllActiveExpiry
+          ? m.status === 'expiring_soon' || m.status === 'grace_period' || m.status === 'active'
+          : m.status === 'expiring_soon' || m.status === 'grace_period'
+      )
       .map((m) => {
         const activeMem = m.active_memberships?.[0]
-        const expiryDate = activeMem?.expiry_date || new Date().toISOString().slice(0, 10)
-        const activationDate = activeMem?.activation_date || activeMem?.enrolment_date || new Date().toISOString().slice(0, 10)
+        const expiryDate = activeMem?.expiry_date || todayStr
+        const activationDate = activeMem?.activation_date || activeMem?.enrolment_date || todayStr
         const productName = activeMem?.product_name || 'Annual Gym Membership Package'
-        
-        // Expected renewal amount calculation
-        const expectedAmountMinor = activeMem?.amount_paid || 4350000
-
-        const today = Date.now()
-        const expTime = new Date(expiryDate).getTime()
-        const daysLeft = Math.round((expTime - today) / (1000 * 60 * 60 * 24))
+        const expectedAmountMinor = resolveEffectiveMembershipValueMinor(activeMem).amountMinor
+        const expTime = parseLocalDate(expiryDate.slice(0, 10)).getTime()
+        const daysLeft = Math.round((expTime - todayMs) / (1000 * 60 * 60 * 24))
 
         return {
           memberId: m.id,
@@ -188,7 +234,7 @@ export default function ReportsCenter({
         }
       })
       .sort((a, b) => a.daysLeft - b.daysLeft)
-  }, [members])
+  }, [members, includeAllActiveExpiry, todayStr])
 
   const filteredExpiryRows = useMemo(() => {
     return expiryRows.filter((row) => {
@@ -309,8 +355,36 @@ export default function ReportsCenter({
     toast.success('Expiry & Expected Payment Report CSV exported')
   }
 
-  const sendWhatsAppReminder = (name: string, phone: string, plan: string, expDate: string, amountMinor: number) => {
-    const cleanPhone = phone.replace(/\D/g, '')
+  const sendWhatsAppReminder = async (
+    memberId: string,
+    name: string,
+    phone: string,
+    plan: string,
+    expDate: string,
+    amountMinor: number
+  ) => {
+    let targetPhone = phone
+    if (targetPhone.includes('•')) {
+      try {
+        const res = await fetch(`/api/members/${encodeURIComponent(memberId)}/reveal-phone`, {
+          method: 'POST',
+        })
+        const data = await res.json().catch(() => null)
+        if (!res.ok || !data?.phone) {
+          toast.error(data?.error || 'Could not reveal member phone number.')
+          return
+        }
+        targetPhone = String(data.phone)
+      } catch {
+        toast.error('Network error revealing member phone number.')
+        return
+      }
+    }
+    const cleanPhone = targetPhone.replace(/\D/g, '')
+    if (!cleanPhone) {
+      toast.error('No valid phone number on file.')
+      return
+    }
     const msg = encodeURIComponent(
       `Hello ${name}, warm greetings from DNA 360 Gym & Wellness! Your ${plan} is due for renewal on ${expDate}. Your renewal tariff is ${formatINR(amountMinor)}. Please connect with front desk or reply here to confirm your slot.`
     )
@@ -573,7 +647,11 @@ export default function ReportsCenter({
                             : 'bg-blue-500/15 text-blue-300 border-blue-500/30'
                         )}
                       >
-                        {r.daysLeft <= 0 ? 'Expiring Today' : `${r.daysLeft} Days Left`}
+                        {r.daysLeft < 0
+                          ? `Expired ${Math.abs(r.daysLeft)}d ago (Grace)`
+                          : r.daysLeft === 0
+                          ? 'Expiring Today'
+                          : `${r.daysLeft} Days Left`}
                       </span>
                     </td>
                     <td className="p-3 text-right font-data font-bold text-emerald-400 tabular-nums">
@@ -583,6 +661,7 @@ export default function ReportsCenter({
                       <button
                         onClick={() =>
                           sendWhatsAppReminder(
+                            r.memberId,
                             r.memberName,
                             r.phone,
                             r.productName,

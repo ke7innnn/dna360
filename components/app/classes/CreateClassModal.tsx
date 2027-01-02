@@ -55,15 +55,13 @@ export default function CreateClassModal({
   const handleInstructorChange = (id: string) => {
     setInstructorId(id)
     const map: Record<string, string> = {
-      usr_trainer_01: 'Rajesh Poojary',
-      usr_trainer_02: 'Aftab Memon',
-      usr_trainer_03: 'Hemant Shirke',
-      usr_trainer_04: 'Zeebran Shaikh',
-      usr_trainer_05: 'Afzal Shah',
-      usr_trainer_06: 'Kunal Chavan',
-      usr_trainer_07: 'Mandar Shirke',
-      usr_trainer_08: 'Ankur Saravade',
-      usr_trainer_09: 'Pramod Sawant',
+      usr_staff_03: 'Rajesh Poojary',
+      usr_staff_04: 'Aftab Memon',
+      usr_staff_05: 'Pramod Sawant',
+      usr_staff_06: 'Jateen Gaokar',
+      usr_staff_07: 'Aditya Sarmalkar',
+      usr_staff_08: 'Vaibhav Gawade',
+      usr_staff_09: 'Hussain Ansari',
     }
     setInstructorName(map[id] || 'Rajesh Poojary')
   }
@@ -159,15 +157,13 @@ export default function CreateClassModal({
             <Select value={instructorId} onValueChange={handleInstructorChange}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="usr_trainer_01">Rajesh Poojary (Head Coach)</SelectItem>
-                <SelectItem value="usr_trainer_02">Aftab Memon (Head Coach)</SelectItem>
-                <SelectItem value="usr_trainer_03">Hemant Shirke (Reformer & Power Yoga Lead)</SelectItem>
-                <SelectItem value="usr_trainer_04">Zeebran Shaikh (Functional & Boxing)</SelectItem>
-                <SelectItem value="usr_trainer_05">Afzal Shah (Personal Trainer & Nutrition)</SelectItem>
-                <SelectItem value="usr_trainer_06">Kunal Chavan (Sports Nutritionist & CPT)</SelectItem>
-                <SelectItem value="usr_trainer_07">Mandar Shirke (FMS & Powerlifting Expert)</SelectItem>
-                <SelectItem value="usr_trainer_08">Ankur Saravade (Fat Loss Transformation)</SelectItem>
-                <SelectItem value="usr_trainer_09">Pramod Sawant (Conditioning Coach)</SelectItem>
+                <SelectItem value="usr_staff_03">Rajesh Poojary (Head Coach)</SelectItem>
+                <SelectItem value="usr_staff_04">Aftab Memon (Head Coach)</SelectItem>
+                <SelectItem value="usr_staff_05">Pramod Sawant (Conditioning Coach)</SelectItem>
+                <SelectItem value="usr_staff_06">Jateen Gaokar (Hypertrophy Coach)</SelectItem>
+                <SelectItem value="usr_staff_07">Aditya Sarmalkar (Strength Coach)</SelectItem>
+                <SelectItem value="usr_staff_08">Vaibhav Gawade (Hypertrophy &amp; CPR)</SelectItem>
+                <SelectItem value="usr_staff_09">Hussain Ansari (Functional &amp; Mobility)</SelectItem>
               </SelectContent>
             </Select>
           </div>

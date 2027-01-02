@@ -100,7 +100,7 @@ export async function GET(req: NextRequest) {
           : await prisma.invoice.findMany({
               include: { payments: true },
               orderBy: { createdAt: 'desc' },
-              take: 500,
+              take: 2000,
             })
         return NextResponse.json({
           invoices: dbInvoices.map((inv) => ({
@@ -386,11 +386,10 @@ export async function POST(req: NextRequest) {
     // Invoice sync from lib/billing.ts
     if (body.action === 'SYNC_INVOICE' && body.invoice) {
       const inv = body.invoice
-      const invNum = String(inv.invoiceNumber || '')
-      const isPosInvoice = invNum.startsWith('DNA/POS/') || invNum.startsWith('POS/') || invNum.startsWith('POS-')
-      const allowFrontDeskPos =
-        String(session.user.role?.slug || '').toLowerCase() === 'front_desk' && isPosInvoice && inv.status !== 'void'
-      if (!isOwner && !userCaps.includes('billing.create') && !allowFrontDeskPos) {
+      const roleLower = String(session.user.role?.slug || '').toLowerCase()
+      const allowDeskInvoice =
+        (roleLower === 'front_desk' || roleLower === 'supervisor') && inv.status !== 'void'
+      if (!isOwner && !userCaps.includes('billing.create') && !allowDeskInvoice) {
         return NextResponse.json(
           { error: 'Forbidden: Billing create permission required to record invoices.', code: 'FORBIDDEN' },
           { status: 403 }
@@ -412,7 +411,7 @@ export async function POST(req: NextRequest) {
           update: {},
           create: {
             id: targetMemberId,
-            memberCode: isWalkinFallback ? 'DNA-WALKIN-001' : `DNA-2026-${Date.now().toString().slice(-4)}`,
+            memberCode: isWalkinFallback ? 'DNA-WALKIN-001' : `DNA-${toLocalDateStr().slice(0, 4)}-${Date.now().toString().slice(-4)}`,
             firstName,
             lastName,
             name: isWalkinFallback ? 'Walk-In Guest' : inv.memberName || 'Walk-in Member',

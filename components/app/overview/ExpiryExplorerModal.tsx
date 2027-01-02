@@ -19,6 +19,8 @@ import { Button } from '@/components/app/ui/button'
 import { Input } from '@/components/app/ui/input'
 import { getStoredMembers } from '@/lib/members'
 import { formatINR } from '@/lib/gst'
+import { toLocalDateStr, localDateOffset } from '@/lib/dates'
+import { resolveEffectiveMembershipValueMinor } from '@/lib/plan-pricing'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/app/ui/toast'
 import { openExternalUrl } from '@/lib/mobile-links'
@@ -31,11 +33,13 @@ export default function ExpiryExplorerModal({
   onOpenChange,
   initialMode = 'today',
   onRenewMember,
+  members: externalMembers,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   initialMode?: ExpiryFilterPeriod
   onRenewMember?: (memberId: string) => void
+  members?: Member[]
 }) {
   const [membersTick, setMembersTick] = useState(0)
   useEffect(() => {
@@ -46,10 +50,13 @@ export default function ExpiryExplorerModal({
     window.addEventListener('dna360_members_updated', onMembersUpdated)
     return () => window.removeEventListener('dna360_members_updated', onMembersUpdated)
   }, [])
-  const members = useMemo(() => getStoredMembers(), [membersTick])
+  const members = useMemo(
+    () => externalMembers ?? getStoredMembers(),
+    [externalMembers, membersTick]
+  )
 
-  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), [])
-  const currMonthStr = useMemo(() => new Date().toISOString().slice(0, 7), [])
+  const todayStr = useMemo(() => toLocalDateStr(), [])
+  const currMonthStr = useMemo(() => toLocalDateStr().slice(0, 7), [])
 
   const [filterMode, setFilterMode] = useState<ExpiryFilterPeriod>(initialMode)
   useEffect(() => {
@@ -58,11 +65,7 @@ export default function ExpiryExplorerModal({
   const [selectedDate, setSelectedDate] = useState(todayStr)
   const [selectedMonth, setSelectedMonth] = useState(currMonthStr)
   const [startDate, setStartDate] = useState(todayStr)
-  const [endDate, setEndDate] = useState(() => {
-    const d = new Date()
-    d.setDate(d.getDate() + 30)
-    return d.toISOString().slice(0, 10)
-  })
+  const [endDate, setEndDate] = useState(() => localDateOffset(30))
   const [searchQuery, setSearchQuery] = useState('')
 
   // Compute expiring records (active + expired past memberships so past date filters work)
@@ -77,7 +80,7 @@ export default function ExpiryExplorerModal({
         const mem = m.active_memberships?.[0] || m.past_memberships?.[0]!
         const expiry = mem.expiry_date || todayStr
         const activation = mem.activation_date || mem.enrolment_date || todayStr
-        const amount = mem.amount_paid || 4350000
+        const amount = resolveEffectiveMembershipValueMinor(mem).amountMinor
 
         return {
           memberId: m.id,
@@ -268,9 +271,9 @@ export default function ExpiryExplorerModal({
                   className="h-8 px-2.5 rounded-lg bg-[#090D18] border border-white/[0.15] text-xs text-white focus:outline-none focus:border-[#38BDF8]"
                 >
                   {Array.from({ length: 12 }).map((_, idx) => {
-                    const d = new Date()
-                    d.setMonth(d.getMonth() + idx)
-                    const val = d.toISOString().slice(0, 7)
+                    const [curY, curM] = todayStr.slice(0, 7).split('-').map(Number)
+                    const d = new Date(curY, curM - 1 + idx, 1)
+                    const val = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
                     const label = d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
                     return <option key={val} value={val}>{label}</option>
                   })}
@@ -333,10 +336,10 @@ export default function ExpiryExplorerModal({
 
           <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/25">
             <p className="text-[10px] uppercase font-bold text-[#60A5FA] tracking-wider">
-              RETENTION PIPELINE
+              PHONE REACHABILITY
             </p>
-            <p className="text-xl font-bold text-white font-data mt-0.5">
-              100% WhatsApp Reachable
+            <p className="text-xl font-bold text-white font-data mt-0.5 tabular-nums">
+              {filteredList.filter((i) => i.phone && i.phone.replace(/\D/g, '').length >= 4).length} / {filteredList.length} Reachable
             </p>
           </div>
         </div>

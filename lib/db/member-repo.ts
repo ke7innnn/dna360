@@ -2,7 +2,9 @@ import { prisma } from '@/lib/prisma'
 import { toLocalDateStr, parseLocalDate } from '@/lib/dates'
 import { getStoredPlans } from '@/lib/billing'
 import { SEEDED_PRODUCTS } from '@/lib/products'
-import { getFinancialYear } from '@/lib/gst'
+import { getFinancialYear, backCalculateGst } from '@/lib/gst'
+import { resolveCanonicalPlanInfo } from '@/lib/plan-pricing'
+import type { Product } from '@/types/product'
 import { DEFAULT_ESSL_CONFIG } from '@/lib/essl'
 import { queueAdmsCommandPersistent, buildAdmsUserSyncCommand, buildAdmsBlockCommand } from '@/lib/essl-adms-store'
 
@@ -21,7 +23,10 @@ export interface ResolvedCatalogItem {
  * Resolves either a self-service catalog plan (`plan_*`) OR a staff product (`prod_*`)
  * so webhooks & verify-payment activate memberships for BOTH online and staff Razorpay checkouts.
  */
-export function resolveCatalogPlanOrProduct(planId: string): ResolvedCatalogItem | null {
+export function resolveCatalogPlanOrProduct(
+  planId: string,
+  extraProducts?: Product[]
+): ResolvedCatalogItem | null {
   const key = String(planId || '').trim().toLowerCase()
   if (!key) return null
 
@@ -48,7 +53,8 @@ export function resolveCatalogPlanOrProduct(planId: string): ResolvedCatalogItem
     }
   }
 
-  const product = SEEDED_PRODUCTS.find((p) => p.id.toLowerCase() === key)
+  const catalog = extraProducts && extraProducts.length > 0 ? [...extraProducts, ...SEEDED_PRODUCTS] : SEEDED_PRODUCTS
+  const product = catalog.find((p) => p.id.toLowerCase() === key)
   if (product) {
     const days = product.validity_days || 30
     return {
@@ -60,6 +66,20 @@ export function resolveCatalogPlanOrProduct(planId: string): ResolvedCatalogItem
       ptSessionsCount: product.session_count || 0,
       taxRate: product.tax_rate ?? 0.05,
       priceMinor: product.list_price,
+    }
+  }
+
+  const canonical = resolveCanonicalPlanInfo(planId, planId, undefined, catalog)
+  if (canonical.matchedFromCatalog) {
+    return {
+      id: canonical.canonicalProductId,
+      name: canonical.canonicalName,
+      category: String(canonical.category),
+      durationMonths: 0,
+      durationDays: canonical.validityDays || 30,
+      ptSessionsCount: canonical.sessionsTotal || 0,
+      taxRate: canonical.taxRate ?? 0.05,
+      priceMinor: canonical.listPriceMinor,
     }
   }
 
@@ -118,7 +138,17 @@ export async function applyPlanPurchaseInDb(params: {
     if (process.env.NODE_ENV === 'test' || memberId.startsWith('mem_test')) {
       return null
     }
-    const matchedPlan = resolveCatalogPlanOrProduct(planId)
+    let remoteProducts: Product[] = []
+    try {
+      const cfgRow = await prisma.coachNote.findUnique({ where: { id: 'cfg_products' } })
+      if (cfgRow?.body) {
+        const parsed = JSON.parse(cfgRow.body)
+        if (Array.isArray(parsed)) remoteProducts = parsed
+      }
+    } catch {
+      // non-fatal
+    }
+    const matchedPlan = resolveCatalogPlanOrProduct(planId, remoteProducts)
 
     if (!matchedPlan) {
       console.warn(`Plan ${planId} not found in catalog for DB sync`)
@@ -275,10 +305,10 @@ export async function recordPaymentInDb(params: {
     if (!existingInvoice) {
       const todayStr = toLocalDateStr()
       const member = await prisma.member.findUnique({ where: { id: memberId } })
-      const gstTotal = Math.round((amountMinor * 5) / 105)
-      const taxable = amountMinor - gstTotal
-      const cgst = Math.round(gstTotal / 2)
-      const sgst = gstTotal - cgst
+      const gstBreakdown = backCalculateGst(amountMinor, 0.05)
+      const taxable = gstBreakdown.taxable
+      const cgst = gstBreakdown.cgst
+      const sgst = gstBreakdown.sgst
       await prisma.invoice.create({
         data: {
           id: invoiceId,

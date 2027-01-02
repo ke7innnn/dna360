@@ -4,6 +4,7 @@ import { hit } from '@/lib/rate-limit'
 import { getStoredMembers } from '@/lib/members'
 import { logAuditEvent } from '@/lib/audit'
 import { toLocalDateStr } from '@/lib/dates'
+import { computeLiveMemberStatusFromDates, isMembershipCurrentlyValid } from '@/lib/live-status'
 
 function sanitizeCsvField(value: any): string {
   if (value === null || value === undefined) return '""'
@@ -69,7 +70,8 @@ export async function GET(req: NextRequest) {
           take: 5000,
         })
         members = dbMembers.map(m => {
-          const activeMs = m.memberships.filter(ms => ms.status === 'active')
+          const liveStatus = computeLiveMemberStatusFromDates(m)
+          const activeMs = m.memberships.filter(ms => isMembershipCurrentlyValid(ms, true))
           const fallbackMs = m.memberships[0]
           return {
             id: m.id,
@@ -78,7 +80,7 @@ export async function GET(req: NextRequest) {
             phone: m.phone,
             email: m.email,
             gender: m.gender,
-            status: m.blacklisted ? 'blacklisted' : m.status,
+            status: liveStatus,
             joined_date: m.joinedDate,
             total_check_ins: m.totalCheckIns || 0,
             active_memberships: (activeMs.length > 0 ? activeMs : fallbackMs ? [fallbackMs] : []).map(ms => ({

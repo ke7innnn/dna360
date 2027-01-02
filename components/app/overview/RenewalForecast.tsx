@@ -6,15 +6,16 @@ import Card from '@/components/app/ui/glass-card'
 import Badge from '@/components/app/ui/badge'
 import { getRenewalForecast, type HorizonForecast } from '@/lib/forecast'
 import { formatINR } from '@/lib/gst'
+import type { Member } from '@/types/member'
 
-export default function RenewalForecast() {
+export default function RenewalForecast({ members }: { members?: Member[] }) {
   const [membersTick, setMembersTick] = useState(0)
   React.useEffect(() => {
     const onUpdate = () => setMembersTick((t) => t + 1)
     window.addEventListener('dna360_members_updated', onUpdate)
     return () => window.removeEventListener('dna360_members_updated', onUpdate)
   }, [])
-  const forecasts = React.useMemo<HorizonForecast[]>(() => getRenewalForecast(), [membersTick])
+  const forecasts = React.useMemo<HorizonForecast[]>(() => getRenewalForecast(members), [members, membersTick])
   const [selectedScenario, setSelectedScenario] = useState<'low' | 'base' | 'high'>('base')
 
   return (

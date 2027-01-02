@@ -74,7 +74,7 @@ export default function ClientProgramDrawer({
         workoutFocus: r.workoutFocus,
         rating: r.rating || 5,
         clientFeedback: r.clientFeedback,
-        commissionEarnedMinor: 67960,
+        commissionEarnedMinor: 0,
         status: r.status || 'completed',
         ptTier: 'premium' as const,
       })),
@@ -151,7 +151,7 @@ export default function ClientProgramDrawer({
               >
                 Log PT Session
               </Button>
-              <Link href={`/trainers/clients/${client.id}`}>
+              <Link href={`/members/${client.id}`}>
                 <Button variant="ghost" size="sm" icon={<ExternalLink className="w-3.5 h-3.5" />}>
                   Full Sheet
                 </Button>

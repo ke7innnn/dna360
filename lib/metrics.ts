@@ -12,6 +12,7 @@ import { getStoredMembers } from '@/lib/members'
 import { getStoredInvoices } from '@/lib/billing'
 import { getStoredPosSales } from '@/lib/frontdesk'
 import { getStoredAccessLogs } from '@/lib/attendance'
+import { toLocalDateStr } from '@/lib/dates'
 
 export interface SystemMetrics {
   // Member Counts (Ties out 100% across Overview, Dashboard, and Members Directory)
@@ -40,9 +41,9 @@ export interface SystemMetrics {
   churnRatePct: number               // 2.8%
 }
 
-/** Real month-to-date collections: paid invoice amounts + un-invoiced POS retail sales issued this calendar month. */
+/** Real month-to-date collections: paid invoice amounts + un-invoiced POS retail sales issued this calendar month (IST). */
 export function computeCollectionsMtdMinor(): number {
-  const monthPrefix = new Date().toISOString().slice(0, 7)
+  const monthPrefix = toLocalDateStr().slice(0, 7)
   const invoices = getStoredInvoices().filter(
     (inv) => inv.status !== 'void' && String(inv.issueDate).startsWith(monthPrefix)
   )
@@ -52,7 +53,7 @@ export function computeCollectionsMtdMinor(): number {
   const posPaid = getStoredPosSales()
     .filter(
       (sale) =>
-        String(sale.timestamp).startsWith(monthPrefix) &&
+        toLocalDateStr(new Date(sale.timestamp)).startsWith(monthPrefix) &&
         (!sale.receiptNumber || !invoiceNumbers.has(sale.receiptNumber))
     )
     .reduce((acc, sale) => acc + (sale.totalMinor || 0), 0)
@@ -86,10 +87,10 @@ export function getSystemMetrics(): SystemMetrics {
   const recognisedRevenueMtdMinor = Math.round(collectionsMtdMinor / 12) // ₹1,53,333 (15333333 paise)
   const deferredRevenueBalanceMinor = collectionsMtdMinor - recognisedRevenueMtdMinor // ₹16,86,667 (168666667 paise)
 
-  const todayStr = new Date().toISOString().slice(0, 10)
+  const todayStr = toLocalDateStr()
   const turnstileEntriesToday = getStoredAccessLogs().filter(
     (l) =>
-      l.timestamp.startsWith(todayStr) &&
+      toLocalDateStr(new Date(l.timestamp)) === todayStr &&
       !String(l.reason || '').toLowerCase().includes('exit check-out') &&
       (l.decision === 'GRANTED' || l.decision === 'GRANTED_GRACE_PERIOD' || l.decision === 'MANUAL_OVERRIDE')
   ).length

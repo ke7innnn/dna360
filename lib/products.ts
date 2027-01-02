@@ -252,6 +252,18 @@ export const SEEDED_PRODUCTS: Product[] = [
 
   { id: pid(), name: 'Fitzone — 90 Sessions / 180 Days', category: 'fitzone', list_price: 1999900, tax_rate: 0.05, sac_code: '999723', session_count: 90, validity_days: 180, is_renewal_variant: false, is_trial: false, access_window: null, couple: false, active: true, pending_name_confirmation: false, sort_order: 1 },
   { id: pid(), name: 'Fitzone — 180 Sessions / 365 Days', category: 'fitzone', list_price: 3499900, tax_rate: 0.05, sac_code: '999723', session_count: 180, validity_days: 365, is_renewal_variant: false, is_trial: false, access_window: null, couple: false, active: true, pending_name_confirmation: false, sort_order: 2 },
+
+  // ════════════════════════════════════════════════════════════════
+  // ADDITIONAL POWAI STUDIO ACTIVE PACKAGES (aligned with CSV import)
+  // Appended with stable slug IDs so existing prod_001..prod_100 never shift.
+  // ════════════════════════════════════════════════════════════════
+
+  { id: 'prod_gym_15d', name: 'Gym Membership — 15 Days', category: 'gym_membership', list_price: 350000, tax_rate: 0.05, sac_code: '999723', session_count: null, validity_days: 15, is_renewal_variant: false, is_trial: false, access_window: null, couple: false, active: true, pending_name_confirmation: true, sort_order: 6, description: 'Short-term 15-day full gym floor access (estimated tariff pending owner confirmation).' },
+  { id: 'prod_gym_1m', name: 'Gym Membership — 1 Month', category: 'gym_membership', list_price: 650000, tax_rate: 0.05, sac_code: '999723', session_count: null, validity_days: 30, is_renewal_variant: false, is_trial: false, access_window: null, couple: false, active: true, pending_name_confirmation: true, sort_order: 7, description: '1-month gym membership (estimated tariff pending owner confirmation).' },
+  { id: 'prod_gym_3m', name: 'Gym Membership — 3 Months', category: 'gym_membership', list_price: 1500000, tax_rate: 0.05, sac_code: '999723', session_count: null, validity_days: 90, is_renewal_variant: false, is_trial: false, access_window: null, couple: false, active: true, pending_name_confirmation: true, sort_order: 8, description: '3-month gym membership (estimated tariff pending owner confirmation).' },
+  { id: 'prod_gym_6m', name: 'Gym Membership — 6 Months', category: 'gym_membership', list_price: 2600000, tax_rate: 0.05, sac_code: '999723', session_count: null, validity_days: 180, is_renewal_variant: false, is_trial: false, access_window: null, couple: false, active: true, pending_name_confirmation: true, sort_order: 9, description: '6-month gym membership (estimated tariff pending owner confirmation).' },
+  { id: 'prod_gym_p2', name: 'Annual Gym Membership Package 2', category: 'gym_membership', list_price: 5500000, tax_rate: 0.05, sac_code: '999723', session_count: null, validity_days: 365, is_renewal_variant: false, is_trial: false, access_window: null, couple: false, active: true, pending_name_confirmation: true, sort_order: 10, description: 'Annual Package 2 aligned with Ice Bath tier tariff.' },
+  { id: 'prod_fitzone_45', name: 'Fitzone — 45 Sessions / 90 Days', category: 'fitzone', list_price: 1199900, tax_rate: 0.05, sac_code: '999723', session_count: 45, validity_days: 90, is_renewal_variant: false, is_trial: false, access_window: null, couple: false, active: true, pending_name_confirmation: true, sort_order: 3, description: '3-month 45-session Fitzone pack (estimated tariff pending owner confirmation).' },
 ]
 
 // ─── Storage ───

@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useEffect } from 'react'
 import {
   Clock,
   Users,
@@ -19,9 +19,13 @@ import {
 } from 'lucide-react'
 import { getStoredMembers } from '@/lib/members'
 import { getStoredLeads, updateLeadStage } from '@/lib/leads'
-import { getTodayBookings, getWhatsAppBookingLink, updateBookingStatus } from '@/lib/bookings'
+import { getTodayBookings, syncBookingsFromRemote, getWhatsAppBookingLink, updateBookingStatus } from '@/lib/bookings'
 import { BOOKING_SERVICES, type Booking, type BookingStatus } from '@/types/booking'
 import { formatINR } from '@/lib/gst'
+import { toLocalDateStr } from '@/lib/dates'
+import { resolveEffectiveMembershipValueMinor } from '@/lib/plan-pricing'
+import type { Member } from '@/types/member'
+import type { CrmLead } from '@/types/leads'
 import { cn } from '@/lib/utils'
 import { openExternalUrl } from '@/lib/mobile-links'
 import { toast } from '@/components/app/ui/toast'
@@ -32,18 +36,62 @@ export type FollowupTab = 'renewals' | 'enquiries' | 'trials'
 export default function TodayPendingFollowups({
   className,
   onOpenRenewInvoice,
+  members: externalMembers,
 }: {
   className?: string
   onOpenRenewInvoice?: (memberId: string) => void
+  members?: Member[]
 }) {
   const [activeTab, setActiveTab] = useState<FollowupTab>('renewals')
   const [contactedMemberIds, setContactedMemberIds] = useState<string[]>([])
-
-  const members = getStoredMembers()
-  const leads = getStoredLeads()
+  const [membersTick, setMembersTick] = useState(0)
+  const [remoteLeads, setRemoteLeads] = useState<CrmLead[] | null>(null)
   const [bookings, setBookings] = useState<Booking[]>(() => getTodayBookings())
 
-  // ─── 1. Pending Renewal Follow-ups ───
+  useEffect(() => {
+    const onMembers = () => setMembersTick((t) => t + 1)
+    const onBookings = () => setBookings(getTodayBookings())
+    window.addEventListener('dna360_members_updated', onMembers)
+    window.addEventListener('dna360_bookings_updated', onBookings)
+    syncBookingsFromRemote().then(() => setBookings(getTodayBookings())).catch(() => null)
+    fetch('/api/inquiries')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.inquiries)) {
+          setRemoteLeads(
+            data.inquiries.map((inq: any) => ({
+              id: inq.id,
+              name: inq.name || 'Prospect',
+              phone: inq.phone || '',
+              email: inq.email || null,
+              source: inq.source || 'Website',
+              stage: inq.stage || 'inquiry',
+              goal: inq.goal || inq.interest || inq.message || 'Gym Membership',
+              planInterest: inq.planInterest || inq.interest || 'Gym Membership',
+              expectedDealValueMinor: Number(inq.expectedDealValueMinor || 0),
+              createdAt: inq.createdAt || new Date().toISOString(),
+            })) as CrmLead[]
+          )
+        }
+      })
+      .catch(() => null)
+    return () => {
+      window.removeEventListener('dna360_members_updated', onMembers)
+      window.removeEventListener('dna360_bookings_updated', onBookings)
+    }
+  }, [])
+
+  const members = useMemo(
+    () => externalMembers ?? getStoredMembers(),
+    [externalMembers, membersTick]
+  )
+  const leads = useMemo(
+    () => remoteLeads ?? getStoredLeads(),
+    [remoteLeads]
+  )
+  const todayStr = toLocalDateStr()
+
+  // ─── 1. Pending Renewal Follow-ups (sorted earliest expiry first!) ───
   const allExpiringCount = useMemo(
     () => members.filter((m) => m.status === 'expiring_soon' || m.status === 'grace_period').length,
     [members]
@@ -52,21 +100,27 @@ export default function TodayPendingFollowups({
   const pendingRenewals = useMemo(() => {
     return members
       .filter((m) => m.status === 'expiring_soon' || m.status === 'grace_period')
+      .sort((a, b) =>
+        String(a.active_memberships?.[0]?.expiry_date || '9999').localeCompare(
+          String(b.active_memberships?.[0]?.expiry_date || '9999')
+        )
+      )
       .slice(0, 8)
       .map((m) => {
         const mem = m.active_memberships?.[0]
+        const eff = resolveEffectiveMembershipValueMinor(mem)
         return {
           memberId: m.id,
           name: m.name,
           memberCode: m.member_code,
           phone: m.phone,
           planName: mem?.product_name || 'Annual Gym Membership',
-          expiryDate: mem?.expiry_date || new Date().toISOString().slice(0, 10),
-          amountMinor: mem?.amount_paid || 4350000,
+          expiryDate: mem?.expiry_date || todayStr,
+          amountMinor: eff.amountMinor,
           isContacted: contactedMemberIds.includes(m.id),
         }
       })
-  }, [members, contactedMemberIds])
+  }, [members, contactedMemberIds, todayStr])
 
   // ─── 2. Fresh Enquiries (Leads requiring follow-up today) ───
   const pendingEnquiries = useMemo(() => {
@@ -90,10 +144,31 @@ export default function TodayPendingFollowups({
     }
   }
 
-  const sendRenewalWhatsApp = (r: typeof pendingRenewals[0]) => {
-    const cleanPhone = r.phone.replace(/\D/g, '')
+  const sendRenewalWhatsApp = async (r: typeof pendingRenewals[0]) => {
+    let targetPhone = r.phone
+    if (targetPhone.includes('•')) {
+      try {
+        const res = await fetch(`/api/members/${encodeURIComponent(r.memberId)}/reveal-phone`, {
+          method: 'POST',
+        })
+        const data = await res.json().catch(() => null)
+        if (!res.ok || !data?.phone) {
+          toast.error(data?.error || 'Could not reveal member phone number.')
+          return
+        }
+        targetPhone = String(data.phone)
+      } catch {
+        toast.error('Network error revealing member phone number.')
+        return
+      }
+    }
+    const cleanPhone = targetPhone.replace(/\D/g, '')
+    if (!cleanPhone) {
+      toast.error('No valid phone number on file.')
+      return
+    }
     const msg = encodeURIComponent(
-      `Hello ${r.name}, warm greetings from DNA 360 Gym & Wellness! Your ${r.planName} is due for renewal today (${r.expiryDate}). We have reserved your preferred training slots. To renew today at your current rate (${formatINR(r.amountMinor)}), please reply here or visit the front desk!`
+      `Hello ${r.name}, warm greetings from DNA 360 Gym & Wellness! Your ${r.planName} is due for renewal (${r.expiryDate}). We have reserved your preferred training slots. To renew at your current rate (${formatINR(r.amountMinor)}), please reply here or visit the front desk!`
     )
     openExternalUrl(`https://wa.me/${cleanPhone}?text=${msg}`)
     if (!contactedMemberIds.includes(r.memberId)) {
@@ -158,7 +233,7 @@ export default function TodayPendingFollowups({
                   : 'bg-white/10 text-white/80'
               )}
             >
-              {pendingRenewals.length}
+              {allExpiringCount}
             </span>
           </button>
 

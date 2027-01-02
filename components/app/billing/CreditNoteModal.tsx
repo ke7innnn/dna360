@@ -8,6 +8,7 @@ import { Input } from '@/components/app/ui/input'
 import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from '@/components/app/ui/select'
 import { formatINR } from '@/lib/gst'
 import { voidInvoice } from '@/lib/billing'
+import { useAuth } from '@/context/AuthContext'
 import type { TaxInvoice, CreditNote } from '@/types/billing'
 import { toast } from '@/components/app/ui/toast'
 
@@ -24,6 +25,7 @@ export default function CreditNoteModal({
   onCreditNoteIssued?: () => void
   onIssued?: () => void
 }) {
+  const { user } = useAuth()
   const [reason, setReason] = useState<string>('Billing Error / Incorrect Plan Charged')
   const [notes, setNotes] = useState('')
   const [voidOnly, setVoidOnly] = useState(false)
@@ -39,9 +41,9 @@ export default function CreditNoteModal({
       invoiceId: invoice.id,
       voidReason: `${reason}: ${notes || 'No extra notes'}`,
       voidedBy: {
-        id: 'usr_staff_10',
-        name: 'Monica Picholla',
-        role: 'Asst Sales Head',
+        id: user?.id || 'usr_staff',
+        name: user?.name || 'Staff',
+        role: user?.role?.name || 'Staff',
       },
       issueCreditNote: !voidOnly,
     })

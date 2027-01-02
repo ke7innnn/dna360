@@ -381,17 +381,18 @@ export function normalizeMember(m: any): Member {
 
 // ─── Storage Helpers ───
 
-let memoryMembers: Member[] = [...SEEDED_MEMBERS]
+let memoryMembers: Member[] = process.env.NODE_ENV === 'test' ? [...SEEDED_MEMBERS] : []
 let inFlightMemberSync: Promise<Member[] | null> | null = null
 let lastMemberSyncAt = 0
 
 export function getStoredMembers(): Member[] {
+  const isTestEnv = process.env.NODE_ENV === 'test'
   let list = memoryMembers
   if (typeof window !== 'undefined') {
     const isDbSynced = localStorage.getItem(DB_SYNCED_FLAG_KEY) === '1'
     const stored = localStorage.getItem(STORAGE_KEY)
     if (!stored) {
-      if (isDbSynced) {
+      if (isDbSynced || !isTestEnv) {
         return []
       }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(SEEDED_MEMBERS))
@@ -399,14 +400,16 @@ export function getStoredMembers(): Member[] {
     } else {
       try {
         const parsed = JSON.parse(stored)
-        if (Array.isArray(parsed) && (parsed.length > 0 || isDbSynced)) {
+        if (Array.isArray(parsed) && (parsed.length > 0 || isDbSynced || !isTestEnv)) {
           list = parsed.map(normalizeMember)
-        } else {
+        } else if (isTestEnv) {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(SEEDED_MEMBERS))
           list = SEEDED_MEMBERS
+        } else {
+          list = []
         }
       } catch {
-        list = SEEDED_MEMBERS
+        list = isTestEnv ? SEEDED_MEMBERS : []
       }
     }
   }

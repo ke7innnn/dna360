@@ -100,9 +100,8 @@ export default function ClassDetailPage() {
   }
 
   const handleMarkAttendance = async (bookingId: string, status: 'attended' | 'no_show') => {
-    markAttendance(session.id, bookingId, status)
     try {
-      await fetch('/api/classes', {
+      const res = await fetch('/api/classes', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -112,15 +111,20 @@ export default function ClassDetailPage() {
           status,
         }),
       })
-    } catch {}
-    toast.success(`Marked as ${status === 'attended' ? 'Attended' : 'No-Show'}`)
-    reloadSession()
+      if (!res.ok) {
+        toast.error('Could not update attendance on server')
+        return
+      }
+      toast.success(`Marked as ${status === 'attended' ? 'Attended' : 'No-Show'}`)
+      reloadSession()
+    } catch {
+      toast.error('Network error updating attendance')
+    }
   }
 
   const handleCancelBooking = async (bookingId: string) => {
-    cancelBooking(session.id, bookingId)
     try {
-      await fetch('/api/classes', {
+      const res = await fetch('/api/classes', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -129,9 +133,15 @@ export default function ClassDetailPage() {
           isAdminOverride: true,
         }),
       })
-    } catch {}
-    toast.success('Booking cancelled')
-    reloadSession()
+      if (!res.ok) {
+        toast.error('Could not cancel booking on server')
+        return
+      }
+      toast.success('Booking cancelled')
+      reloadSession()
+    } catch {
+      toast.error('Network error cancelling booking')
+    }
   }
 
   return (

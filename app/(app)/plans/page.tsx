@@ -39,6 +39,14 @@ export default function MembershipPackagesPage() {
   const [isHappyHours, setIsHappyHours] = useState(false)
   const [inclusions, setInclusions] = useState('')
   const [loading, setLoading] = useState(false)
+  const [planStats, setPlanStats] = useState<{
+    totalMembers: number
+    validMembers: number
+    activeBookValueMinor?: number
+    activeMrrMinor?: number
+    canViewFinancials: boolean
+    byProductId: Record<string, { activeMembers: number; expiringMembers: number; graceMembers: number; totalMembers: number; bookValueMinor?: number; mrrMinor?: number }>
+  }>({ totalMembers: 0, validMembers: 0, canViewFinancials: false, byProductId: {} })
 
   const loadData = () => {
     setProducts(getStoredProducts())
@@ -47,6 +55,25 @@ export default function MembershipPackagesPage() {
   useEffect(() => {
     loadData()
     syncProductsFromRemote().then(() => loadData())
+    fetch('/api/plans/stats', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && Array.isArray(data.packages)) {
+          const map: Record<string, any> = {}
+          for (const p of data.packages) {
+            map[p.canonicalProductId] = p
+          }
+          setPlanStats({
+            totalMembers: data.totalMembers || 0,
+            validMembers: data.validMembers || 0,
+            activeBookValueMinor: data.activeBookValueMinor,
+            activeMrrMinor: data.activeMrrMinor,
+            canViewFinancials: Boolean(data.canViewFinancials),
+            byProductId: map,
+          })
+        }
+      })
+      .catch(() => null)
     const handleUpdate = () => loadData()
     window.addEventListener('dna360_products_updated', handleUpdate)
     return () => window.removeEventListener('dna360_products_updated', handleUpdate)
@@ -68,14 +95,25 @@ export default function MembershipPackagesPage() {
     setLoading(true)
 
     try {
-      const validityDays = durationMonths === 'custom' ? parseInt(customDays) || 30 : parseInt(durationMonths) * 30
+      const monthsInt = parseInt(durationMonths) || 1
+      const validityDays =
+        durationMonths === 'custom'
+          ? parseInt(customDays) || 30
+          : monthsInt === 12
+          ? 365
+          : monthsInt === 6
+          ? 180
+          : monthsInt === 3
+          ? 90
+          : monthsInt * 30
+      const parsedTax = parseFloat(taxRate)
 
       const newPkg = createProduct({
         name: packageName.trim(),
         category,
         list_price: Math.round(priceNum * 100), // convert to paise
-        tax_rate: parseFloat(taxRate),
-        sac_code: '999723',
+        tax_rate: parsedTax,
+        sac_code: parsedTax >= 0.18 ? '998361' : '999723',
         session_count: hasSessionLimit ? parseInt(sessionCount) || null : null,
         validity_days: validityDays,
         is_renewal_variant: false,
@@ -251,8 +289,9 @@ export default function MembershipPackagesPage() {
                 <th className="p-3.5">Category</th>
                 <th className="p-3.5">Validity</th>
                 <th className="p-3.5">Sessions</th>
+                <th className="p-3.5 text-center">Live Subscribers</th>
                 <th className="p-3.5 text-right">List Price (Inc. GST)</th>
-                <th className="p-3.5 text-right">Taxable (Ex-Tax)</th>
+                <th className="p-3.5 text-right">{planStats.canViewFinancials ? 'Active Book Value' : 'Taxable (Ex-Tax)'}</th>
                 <th className="p-3.5">Status</th>
                 <th className="p-3.5 text-right">Actions</th>
               </tr>
@@ -260,7 +299,7 @@ export default function MembershipPackagesPage() {
             <tbody className="divide-y divide-white/[0.06] text-[var(--ink-2)]">
               {filteredProducts.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="p-8 text-center text-sm text-[var(--muted)]">
+                  <td colSpan={9} className="p-8 text-center text-sm text-[var(--muted)]">
                     No packages found matching current filter. Click &ldquo;Create New Package&rdquo; to add one.
                   </td>
                 </tr>
@@ -298,12 +337,39 @@ export default function MembershipPackagesPage() {
                         )}
                       </td>
 
+                      <td className="p-3.5 text-center font-mono text-[11px]">
+                        {(() => {
+                          const s = planStats.byProductId[pkg.id]
+                          if (!s || (s.activeMembers === 0 && s.expiringMembers === 0 && s.graceMembers === 0)) {
+                            return <span className="text-[var(--muted)]">0</span>
+                          }
+                          return (
+                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 font-semibold">
+                              {s.activeMembers + s.expiringMembers}
+                              {s.expiringMembers > 0 && (
+                                <span className="text-[10px] text-amber-300">({s.expiringMembers} exp)</span>
+                              )}
+                            </span>
+                          )
+                        })()}
+                      </td>
+
                       <td className="p-3.5 text-right font-mono font-bold text-white text-xs">
                         {formatINR(pkg.list_price)}
                       </td>
 
                       <td className="p-3.5 text-right font-mono text-[11px] text-[var(--muted)]">
-                        {formatINR(gstCalc.taxable)}
+                        {(() => {
+                          const s = planStats.byProductId[pkg.id]
+                          if (planStats.canViewFinancials && s?.bookValueMinor) {
+                            return (
+                              <span className="text-white font-semibold" title={`Est. MRR: ${formatINR(s.mrrMinor || 0)}`}>
+                                {formatINR(s.bookValueMinor)}
+                              </span>
+                            )
+                          }
+                          return formatINR(gstCalc.taxable)
+                        })()}
                       </td>
 
                       <td className="p-3.5">
